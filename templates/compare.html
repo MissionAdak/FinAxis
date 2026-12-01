@@ -1,0 +1,531 @@
+{% extends "base_app.html" %}
+
+{% block title %}Compare &amp; Save — FinSight{% endblock %}
+
+{% block content %}
+<div class="page-container">
+
+  <div class="page-header-row">
+    <div>
+      <h2 class="page-title">Compare Months &amp; Smart Money Plan</h2>
+      <p class="page-subtitle">See how your income and spending changed between months, where you can save, and how to put your surplus to work.</p>
+    </div>
+    <nav class="period-toggle-pill" aria-label="Choose comparison preset">
+      <a href="{{ url_for('compare') }}" class="period-pill-btn {% if active_preset == 'current' %}active{% endif %}">This Month vs. Last Month</a>
+      <a href="{{ url_for('compare', preset='last_two') }}" class="period-pill-btn {% if active_preset == 'last_two' %}active{% endif %}">Last 2 Completed Months</a>
+    </nav>
+  </div>
+
+  <div class="filter-toolbar-card compare-toolbar">
+    <form method="GET" action="{{ url_for('compare') }}" class="compare-picker-form">
+      <div class="compare-picker-group">
+        <label for="compare-month-a" class="picker-label">Compare</label>
+        <select id="compare-month-a" name="month_a" class="field-input picker-select">
+          {% for mo in available_months %}
+            <option value="{{ mo.key }}" {% if comparison.month_a == mo.key %}selected{% endif %}>{{ mo.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="compare-picker-group">
+        <label for="compare-month-b" class="picker-label">against</label>
+        <select id="compare-month-b" name="month_b" class="field-input picker-select">
+          {% for mo in available_months %}
+            <option value="{{ mo.key }}" {% if comparison.month_b == mo.key %}selected{% endif %}>{{ mo.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="btn-action-primary">Compare</button>
+    </form>
+    <div class="compare-scope-badge">
+      <span class="period-scope-pill">{{ comparison.month_a_label }} vs. {{ comparison.month_b_label }}</span>
+    </div>
+  </div>
+
+  {% if comparison.is_month_a_in_progress %}
+    <div class="compare-info-banner">
+      <div>
+        <strong>Note:</strong> {{ comparison.month_a_label }} is still in progress. For an apples-to-apples full-month view, switch to
+        <a href="{{ url_for('compare', preset='last_two') }}" class="font-bold">Last 2 Completed Months</a>.
+      </div>
+    </div>
+  {% endif %}
+
+  {% if not comparison.has_data_a and not comparison.has_data_b %}
+    <div class="table-card">
+      <div class="empty-state-box">
+        <div class="empty-state-title">No transactions recorded in {{ comparison.month_a_label }} or {{ comparison.month_b_label }}</div>
+        <p class="empty-state-desc">Pick two different months above, or log your first expense or income to unlock personalized savings and investment guidance.</p>
+        <div class="empty-state-actions">
+          <button type="button" class="btn-qa btn-qa-expense" onclick="openTransactionModal('expense')">+ Add Expense</button>
+          <button type="button" class="btn-qa btn-qa-income" onclick="openTransactionModal('income')">+ Add Income</button>
+        </div>
+      </div>
+    </div>
+  {% endif %}
+
+  <div class="module-summary-grid">
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <div>
+          <span class="kpi-label">Income Change</span>
+          <div class="kpi-period-tag">{{ comparison.month_a_label }} vs. {{ comparison.month_b_label }}</div>
+        </div>
+        <span class="kpi-icon-pill icon-inflow">&#8593;</span>
+      </div>
+      <div class="kpi-figure text-blue font-mono">{{ format_money(comparison.income_a) }}</div>
+      <div class="compare-card-baseline">
+        {{ comparison.month_b_label }}: <strong class="font-mono">{{ format_money(comparison.income_b) }}</strong>
+      </div>
+      <div class="kpi-sub">
+        <span class="delta-pill {% if comparison.income_diff == 0 %}delta-pill-neutral{% elif comparison.income_is_good %}delta-pill-good{% else %}delta-pill-bad{% endif %} font-mono">
+          {% if comparison.income_diff > 0 %}+{% endif %}{{ format_money(comparison.income_diff) }}
+        </span>
+        <span>{{ comparison.income_pct.text }}</span>
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <div>
+          <span class="kpi-label">Expense Change</span>
+          <div class="kpi-period-tag">{{ comparison.month_a_label }} vs. {{ comparison.month_b_label }}</div>
+        </div>
+        <span class="kpi-icon-pill icon-outflow">&#8595;</span>
+      </div>
+      <div class="kpi-figure text-dark font-mono">{{ format_money(comparison.expense_a) }}</div>
+      <div class="compare-card-baseline">
+        {{ comparison.month_b_label }}: <strong class="font-mono">{{ format_money(comparison.expense_b) }}</strong>
+      </div>
+      <div class="kpi-sub">
+        {% if comparison.expense_diff > 0 %}
+          <span class="delta-pill delta-pill-bad font-mono">Spent {{ format_money(comparison.expense_diff) }} more</span>
+        {% elif comparison.expense_diff < 0 %}
+          <span class="delta-pill delta-pill-good font-mono">Saved {{ format_money(comparison.expense_diff|abs) }} vs {{ comparison.month_b_label }}</span>
+        {% else %}
+          <span class="delta-pill delta-pill-neutral font-mono">Same as {{ comparison.month_b_label }}</span>
+        {% endif %}
+        <span>{{ comparison.expense_pct.text }}</span>
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <div>
+          <span class="kpi-label">Net Savings Change</span>
+          <div class="kpi-period-tag">{{ comparison.month_a_label }} vs. {{ comparison.month_b_label }}</div>
+        </div>
+        <span class="kpi-icon-pill icon-savings">&#9670;</span>
+      </div>
+      <div class="kpi-figure font-mono {% if comparison.savings_a >= 0 %}text-green{% else %}text-danger{% endif %}">
+        {{ format_money(comparison.savings_a) }}
+      </div>
+      <div class="compare-card-baseline">
+        {{ comparison.month_b_label }}: <strong class="font-mono">{{ format_money(comparison.savings_b) }}</strong>
+        &bull; Rate: <strong class="font-mono">{{ comparison.savings_rate_a }}%</strong> vs {{ comparison.savings_rate_b }}%
+      </div>
+      <div class="kpi-sub">
+        <span class="delta-pill {% if comparison.savings_diff == 0 %}delta-pill-neutral{% elif comparison.savings_is_good %}delta-pill-good{% else %}delta-pill-bad{% endif %} font-mono">
+          {% if comparison.savings_diff > 0 %}+{% endif %}{{ format_money(comparison.savings_diff) }}
+        </span>
+        <span>
+          {% if comparison.savings_rate_diff > 0 %}+{% endif %}{{ comparison.savings_rate_diff }} pts savings rate
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <div class="chart-card">
+    <div class="chart-header">
+      <div>
+        <h3 class="chart-title">Expense Comparison by Category (Top 8)</h3>
+        <p class="chart-subtitle">Side-by-side spending in {{ comparison.month_b_label }} compared with {{ comparison.month_a_label }}</p>
+      </div>
+      <div class="chart-legend-row">
+        <span class="legend-indicator dot-slate"></span> {{ comparison.month_b_label }}
+        <span class="legend-indicator dot-orange ml-3"></span> {{ comparison.month_a_label }}
+      </div>
+    </div>
+    {% if comparison.chart_labels %}
+      <div class="line-chart-container" style="height: 300px;">
+        <canvas id="momCategoryChart" data-labels="{{ comparison.chart_labels|tojson|forceescape }}" data-month-a="{{ comparison.chart_month_a_vals|tojson|forceescape }}" data-month-b="{{ comparison.chart_month_b_vals|tojson|forceescape }}" data-label-a="{{ comparison.month_a_label }}" data-label-b="{{ comparison.month_b_label }}" data-currency="{{ currency_symbol }}"></canvas>
+      </div>
+    {% else %}
+      <div class="empty-state-box">
+        <div class="empty-state-title">No expense categories to compare yet</div>
+        <p class="empty-state-desc">Once you record expenses in either {{ comparison.month_a_label }} or {{ comparison.month_b_label }}, a side-by-side chart appears here.</p>
+      </div>
+    {% endif %}
+  </div>
+
+  <div class="table-card">
+    <div class="table-card-header">
+      <div>
+        <h3 class="table-card-title">Category-by-Category Movement</h3>
+        <p class="chart-subtitle">Spot exact spending spikes, cuts, and income shifts between {{ comparison.month_b_label }} and {{ comparison.month_a_label }}</p>
+      </div>
+      <div class="budget-period-tabs">
+        <button type="button" class="budget-tab-btn active" data-tab="expense" onclick="switchCompareTab('expense', this)">Expense Changes ({{ comparison.expense_categories|length }})</button>
+        <button type="button" class="budget-tab-btn" data-tab="income" onclick="switchCompareTab('income', this)">Income Changes ({{ comparison.income_changes|length }})</button>
+      </div>
+    </div>
+
+    <div id="compare-pane-expense" class="compare-tab-pane active">
+      <div class="table-responsive">
+        <table class="fin-table">
+          <thead>
+            <tr>
+              <th>Expense Category</th>
+              <th class="text-right">{{ comparison.month_b_label }}</th>
+              <th class="text-right">{{ comparison.month_a_label }}</th>
+              <th class="text-right">Change</th>
+              <th class="text-right">Change (%)</th>
+              <th class="text-right">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in comparison.expense_categories %}
+              <tr>
+                <td><strong>{{ row.name }}</strong></td>
+                <td class="text-right font-mono text-muted">{{ format_money(row.amount_b) }}</td>
+                <td class="text-right font-mono font-bold">{{ format_money(row.amount_a) }}</td>
+                <td class="text-right font-mono font-bold {% if row.diff == 0 %}text-muted{% elif row.is_good %}text-green{% else %}text-danger{% endif %}">
+                  {% if row.diff > 0 %}+{% endif %}{{ format_money(row.diff) }}
+                </td>
+                <td class="text-right font-mono text-muted">
+                  {% if row.pct_change is not none %}
+                    {% if row.pct_change > 0 %}+{% endif %}{{ row.pct_change }}%
+                  {% else %}
+                    New
+                  {% endif %}
+                </td>
+                <td class="text-right">
+                  <span class="delta-pill {% if row.diff == 0 %}delta-pill-neutral{% elif row.is_good %}delta-pill-good{% else %}delta-pill-bad{% endif %}">
+                    {{ row.status }}
+                  </span>
+                </td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="6" class="empty-table-state">No expenses recorded in either selected month.</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="compare-pane-income" class="compare-tab-pane">
+      <div class="table-responsive">
+        <table class="fin-table">
+          <thead>
+            <tr>
+              <th>Income Category</th>
+              <th class="text-right">{{ comparison.month_b_label }}</th>
+              <th class="text-right">{{ comparison.month_a_label }}</th>
+              <th class="text-right">Change</th>
+              <th class="text-right">Change (%)</th>
+              <th class="text-right">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in comparison.income_changes %}
+              <tr>
+                <td><strong>{{ row.name }}</strong></td>
+                <td class="text-right font-mono text-muted">{{ format_money(row.amount_b) }}</td>
+                <td class="text-right font-mono font-bold text-blue">{{ format_money(row.amount_a) }}</td>
+                <td class="text-right font-mono font-bold {% if row.diff == 0 %}text-muted{% elif row.is_good %}text-green{% else %}text-danger{% endif %}">
+                  {% if row.diff > 0 %}+{% endif %}{{ format_money(row.diff) }}
+                </td>
+                <td class="text-right font-mono text-muted">
+                  {% if row.pct_change is not none %}
+                    {% if row.pct_change > 0 %}+{% endif %}{{ row.pct_change }}%
+                  {% else %}
+                    New
+                  {% endif %}
+                </td>
+                <td class="text-right">
+                  <span class="delta-pill {% if row.diff == 0 %}delta-pill-neutral{% elif row.is_good %}delta-pill-good{% else %}delta-pill-bad{% endif %}">
+                    {{ row.status }}
+                  </span>
+                </td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="6" class="empty-table-state">No income recorded in either selected month.</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  {% if plan.is_deficit %}
+    <div class="deficit-banner">
+      <div class="deficit-banner-title">Spending Exceeded Income by {{ format_money(plan.deficit_amount) }} in {{ comparison.month_a_label }}</div>
+      <p class="deficit-banner-text">
+        Before committing new cash to investments, focus on bringing monthly expenses back below income.
+        {% if comparison.top_expense_increases %}
+          Start by trimming <strong>{{ comparison.top_expense_increases[0].name }}</strong>
+          {% if comparison.top_expense_increases|length > 1 %} and <strong>{{ comparison.top_expense_increases[1].name }}</strong>{% endif %},
+          which rose the most since {{ comparison.month_b_label }}.
+        {% else %}
+          Review your largest categories on <a href="{{ url_for('expenses') }}">Expenses</a> and set caps on <a href="{{ url_for('budgets') }}">Budgets</a>.
+        {% endif %}
+      </p>
+    </div>
+  {% endif %}
+
+  <div class="charts-grid-two">
+    <div class="table-card">
+      <div class="table-card-header">
+        <div>
+          <h3 class="table-card-title">How to Save More Money</h3>
+          <p class="chart-subtitle">Actionable ways to trim costs based on your actual spending</p>
+        </div>
+        <span class="advisor-potential-pill font-mono">
+          Potential Extra Savings: {{ format_money(plan.total_savings_potential) }}/mo
+        </span>
+      </div>
+
+      {% if plan.saving_tips %}
+        <div class="advisor-list">
+          {% for tip in plan.saving_tips %}
+            <div class="advisor-item">
+              <div class="advisor-item-header">
+                <span class="delta-pill {% if tip.kind == 'win' %}delta-pill-good{% elif tip.kind == 'near_limit' %}delta-pill-neutral{% else %}delta-pill-bad{% endif %}">
+                  {{ tip.badge }}
+                </span>
+                {% if tip.potential > 0 %}
+                  <span class="font-mono font-bold text-green">Save {{ format_money(tip.potential) }}/mo</span>
+                {% endif %}
+              </div>
+              <strong class="advisor-item-title">{{ tip.title }}</strong>
+              <p class="advisor-item-desc">{{ tip.detail }}</p>
+            </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="empty-state-box">
+          <div class="empty-state-title">No spending spikes detected</div>
+          <p class="empty-state-desc">None of your spending categories jumped higher than {{ comparison.month_b_label }} and all monthly budgets are healthy.</p>
+          <a href="{{ url_for('budgets') }}" class="btn-secondary" style="text-decoration:none;">Review Monthly Budgets</a>
+        </div>
+      {% endif %}
+    </div>
+
+    <div class="table-card">
+      <div class="table-card-header">
+        <div>
+          <h3 class="table-card-title">Put Your Savings to Work</h3>
+          <p class="chart-subtitle">Suggested monthly split across your Goals, Investments, and Cash Buffer</p>
+        </div>
+        <span class="kpi-badge {% if plan.current_surplus > 0 %}badge-success{% else %}badge-info{% endif %} font-mono">
+          Surplus: {{ format_money(plan.current_surplus) }}/mo
+        </span>
+      </div>
+
+      {% if plan.current_surplus > 0 %}
+        <div class="surplus-split-box">
+          <div class="surplus-split-top">
+            <span class="text-sm font-bold">Recommended Monthly Split</span>
+            {% if plan.total_savings_potential > 0 %}
+              <span class="text-xs text-muted">Up to <strong class="font-mono text-green">{{ format_money(plan.potential_surplus) }}/mo</strong> with savings tips</span>
+            {% endif %}
+          </div>
+          <div class="surplus-split-bar">
+            {% if plan.surplus_split.goals_pct > 0 %}
+              <div class="split-seg split-seg-goals" data-width="{{ plan.surplus_split.goals_pct }}" title="Goals: {{ format_money(plan.surplus_split.goals_amount) }}"></div>
+            {% endif %}
+            {% if plan.surplus_split.investments_pct > 0 %}
+              <div class="split-seg split-seg-invest" data-width="{{ plan.surplus_split.investments_pct }}" title="Investments: {{ format_money(plan.surplus_split.investments_amount) }}"></div>
+            {% endif %}
+            {% if plan.surplus_split.buffer_pct > 0 %}
+              <div class="split-seg split-seg-buffer" data-width="{{ plan.surplus_split.buffer_pct }}" title="Emergency Buffer: {{ format_money(plan.surplus_split.emergency_buffer_amount) }}"></div>
+            {% endif %}
+          </div>
+          <div class="surplus-split-legend">
+            <div class="split-legend-item">
+              <span class="split-dot split-dot-goals"></span>
+              <span>Goals: <strong class="font-mono">{{ format_money(plan.surplus_split.goals_amount) }}</strong> ({{ plan.surplus_split.goals_pct }}%)</span>
+            </div>
+            <div class="split-legend-item">
+              <span class="split-dot split-dot-invest"></span>
+              <span>Investments: <strong class="font-mono">{{ format_money(plan.surplus_split.investments_amount) }}</strong> ({{ plan.surplus_split.investments_pct }}%)</span>
+            </div>
+            <div class="split-legend-item">
+              <span class="split-dot split-dot-buffer"></span>
+              <span>Cash Buffer: <strong class="font-mono">{{ format_money(plan.surplus_split.emergency_buffer_amount) }}</strong> ({{ plan.surplus_split.buffer_pct }}%)</span>
+            </div>
+          </div>
+        </div>
+      {% endif %}
+
+      <div class="advisor-subblock">
+        <div class="advisor-subhead">
+          <strong>Priority Savings Goals</strong>
+          <a href="{{ url_for('goals') }}" class="btn-text-link">All Goals &rarr;</a>
+        </div>
+        {% if plan.goal_plan.items %}
+          <div class="advisor-list">
+            {% for g in plan.goal_plan.items[:4] %}
+              <div class="advisor-item">
+                <div class="advisor-item-header">
+                  <div class="advisor-title-cluster">
+                    <strong>{{ g.name }}</strong>
+                    <span class="status-pill {% if g.is_at_risk %}pill-at-risk{% else %}pill-on-track{% endif %}">{{ g.status }}</span>
+                  </div>
+                  <a href="{{ url_for('goals') }}" class="btn-sm btn-primary" style="text-decoration:none;">+ Contribute Now</a>
+                </div>
+                <p class="advisor-item-desc">
+                  Suggested this month: <strong class="font-mono text-blue">{{ format_money(g.suggested_monthly) }}</strong>
+                  (Target SIP: <span class="font-mono">{{ format_money(g.recommended_sip) }}/mo</span> &bull; {{ g.time_left_label }}).
+                  {% if g.is_covered %}
+                    <span class="text-green font-bold">Full SIP covered.</span>
+                  {% else %}
+                    Needs <strong class="font-mono text-amber">{{ format_money(g.gap_amount) }}</strong> more to hit target pace.
+                  {% endif %}
+                  {% if g.months_saved_with_tips > 0 %}
+                    Redirecting your extra savings could reach this goal about <strong>{{ g.months_saved_with_tips }} months sooner</strong>.
+                  {% endif %}
+                </p>
+              </div>
+            {% endfor %}
+          </div>
+        {% else %}
+          <div class="advisor-empty-inline">
+            <span>All your goals are funded or you have not created one yet.</span>
+            <a href="{{ url_for('goals', new=1) }}" class="btn-sm btn-primary" style="text-decoration:none;">+ Create a Goal</a>
+          </div>
+        {% endif %}
+      </div>
+
+      <div class="advisor-subblock">
+        <div class="advisor-subhead">
+          <strong>
+            {% if plan.investment_plan.is_rebalance %}
+              Portfolio Rebalance Picks (Underweight)
+            {% elif plan.investment_plan.has_investments %}
+              Balanced Monthly Investment Plan
+            {% else %}
+              Beginner Starter Investment Mix
+            {% endif %}
+          </strong>
+          <a href="{{ url_for('investments', tab='allocation') }}" class="btn-text-link">Asset Mix &rarr;</a>
+        </div>
+        <div class="advisor-list">
+          {% for inv in plan.investment_plan.items %}
+            <div class="advisor-item">
+              <div class="advisor-item-header">
+                <div class="advisor-title-cluster">
+                  <strong>{{ inv.asset_type }}</strong>
+                  {% if plan.investment_plan.is_rebalance %}
+                    <span class="delta-pill delta-pill-neutral font-mono">{{ inv.current_pct }}% vs {{ inv.target_pct }}% target</span>
+                  {% else %}
+                    <span class="delta-pill delta-pill-neutral font-mono">{{ inv.target_pct }}% mix</span>
+                  {% endif %}
+                </div>
+                <a href="{{ url_for('investments', tab='holdings') }}" class="btn-sm btn-secondary" style="text-decoration:none;">+ Invest Now</a>
+              </div>
+              <p class="advisor-item-desc">
+                {% if inv.suggested_monthly > 0 %}
+                  Suggested monthly amount: <strong class="font-mono text-green">{{ format_money(inv.suggested_monthly) }}</strong> &bull;
+                {% endif %}
+                {{ inv.reason }}.
+              </p>
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <p class="advisor-disclaimer">
+        Suggestions are calculated automatically from your own spending, goals, and target asset mix for personal planning.
+      </p>
+    </div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  function switchCompareTab(tabName, btn) {
+    document.querySelectorAll('.compare-tab-pane').forEach(function(pane) {
+      pane.classList.remove('active');
+    });
+    document.querySelectorAll('.table-card .budget-tab-btn').forEach(function(b) {
+      b.classList.remove('active');
+    });
+    var target = document.getElementById('compare-pane-' + tabName);
+    if (target) target.classList.add('active');
+    if (btn) btn.classList.add('active');
+  }
+
+  document.addEventListener('DOMContentLoaded', function() {
+    var ctx = document.getElementById('momCategoryChart');
+    if (!ctx || typeof Chart === 'undefined') return;
+
+    var isDark = document.documentElement.dataset.theme === 'dark';
+    var gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+    var textColor = isDark ? '#94a3b8' : '#64748b';
+
+    var labels = JSON.parse(ctx.dataset.labels || '[]');
+    var monthA = JSON.parse(ctx.dataset.monthA || '[]');
+    var monthB = JSON.parse(ctx.dataset.monthB || '[]');
+    var labelA = ctx.dataset.labelA || 'Target Month';
+    var labelB = ctx.dataset.labelB || 'Baseline Month';
+    var curr = ctx.dataset.currency || '';
+
+    new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: labels,
+        datasets: [
+          {
+            label: labelB,
+            data: monthB,
+            backgroundColor: isDark ? '#475569' : '#94a3b8',
+            borderRadius: 5
+          },
+          {
+            label: labelA,
+            data: monthA,
+            backgroundColor: '#f97316',
+            borderRadius: 5
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: {
+            labels: { color: textColor }
+          },
+          tooltip: {
+            callbacks: {
+              label: function(item) {
+                return ' ' + item.dataset.label + ': ' + curr + Number(item.parsed.y).toLocaleString(undefined, {minimumFractionDigits: 2});
+              }
+            }
+          }
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: { color: textColor }
+          },
+          y: {
+            grid: { color: gridColor },
+            ticks: {
+              color: textColor,
+              callback: function(v) { return curr + Number(v).toLocaleString(); }
+            }
+          }
+        }
+      }
+    });
+  });
+</script>
+{% endblock %}

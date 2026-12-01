@@ -33,6 +33,13 @@ CAT_SAVINGS_GOALS = 'Savings & Goals'
 FMT_MONTH_LABEL = '%b %Y'
 RE_YEAR_MONTH = r'^\d{4}-\d{2}$'
 RE_YEAR_ONLY = r'^\d{4}$'
+STATUS_INCREASED = 'Increased'
+STATUS_DECREASED = 'Decreased'
+STATUS_UNCHANGED = 'Unchanged'
+STATUS_AT_RISK = 'At Risk'
+CLS_DELTA_GOOD = 'delta-pill-good'
+CLS_DELTA_BAD = 'delta-pill-bad'
+PRESET_LAST_TWO = 'last_two'
 ERR_GOAL_NOT_FOUND = 'Financial goal not found or unauthorized access.'
 ERR_INV_NOT_FOUND = 'Investment holding not found or unauthorized access.'
 TPL_LOGIN = 'login.html'
@@ -1206,6 +1213,8 @@ def dashboard():
 
     donut_labels, donut_data, donut_colors, donut_items = _build_expense_donut(scoped_actual)
     trend_labels, trend_income, trend_expense = _build_monthly_trends(all_transactions, keys['today_str'])
+    mom_comparison = _build_month_comparison(current_user.id, keys['current_month_key'], keys['prev_month_key'])
+    wealth_plan = _build_savings_and_wealth_plan(current_user, mom_comparison)
 
     return render_template(
         'dashboard.html',
@@ -1238,7 +1247,9 @@ def dashboard():
         donut_items=donut_items,
         trend_labels=trend_labels,
         trend_income=trend_income,
-        trend_expense=trend_expense
+        trend_expense=trend_expense,
+        mom_comparison=mom_comparison,
+        wealth_plan=wealth_plan
     )
 
 
@@ -1533,6 +1544,565 @@ def history():
         m_income=[r['income'] for r in monthly_rows],
         m_expense=[r['expense'] for r in monthly_rows],
         m_savings=[r['savings'] for r in monthly_rows]
+    )
+
+
+def _shift_month_key(ym_key, delta_months):
+    year, month = int(ym_key[:4]), int(ym_key[5:7])
+    total = (year * 12 + (month - 1)) + delta_months
+    new_year, new_month_zero = divmod(total, 12)
+    return f'{new_year:04d}-{new_month_zero + 1:02d}'
+
+
+def _is_valid_month_key(val):
+    if not val or not re.match(RE_YEAR_MONTH, val):
+        return False
+    month_num = int(val[5:7])
+    return 1 <= month_num <= 12
+
+
+def _get_available_month_keys(user_id):
+    keys = get_period_keys()
+    cutoff = keys['today_str']
+    txns = Transaction.query.filter(
+        Transaction.user_id == user_id,
+        Transaction.date <= cutoff
+    ).all()
+    month_set = {
+        t.date[:7] for t in txns
+        if t.date and len(t.date) >= 7 and _is_valid_month_key(t.date[:7])
+    }
+    month_set.add(keys['current_month_key'])
+    month_set.add(keys['prev_month_key'])
+    month_set.add(_shift_month_key(keys['current_month_key'], -2))
+    return [
+        {'key': mk, 'label': _format_month_label(mk)}
+        for mk in sorted(month_set, reverse=True)
+    ]
+
+
+def _classify_category_movement(amt_a, amt_b):
+    diff = round(amt_a - amt_b, 2)
+    if amt_b == 0 and amt_a > 0:
+        return diff, None, 'New'
+    if amt_a == 0 and amt_b > 0:
+        return diff, -100.0, 'Stopped'
+    if diff == 0:
+        return 0.0, 0.0, STATUS_UNCHANGED
+    pct = round((diff / amt_b) * 100, 1) if amt_b > 0 else None
+    status = STATUS_INCREASED if diff > 0 else STATUS_DECREASED
+    return diff, pct, status
+
+
+def _build_category_deltas(txns_a, txns_b, txn_type):
+    map_a = {}
+    map_b = {}
+    for t in txns_a:
+        if t.txn_type == txn_type:
+            map_a[t.category] = round(map_a.get(t.category, 0.0) + t.amount, 2)
+    for t in txns_b:
+        if t.txn_type == txn_type:
+            map_b[t.category] = round(map_b.get(t.category, 0.0) + t.amount, 2)
+
+    all_cats = sorted(set(map_a.keys()) | set(map_b.keys()))
+    rows = []
+    for cat in all_cats:
+        amt_a = round(map_a.get(cat, 0.0), 2)
+        amt_b = round(map_b.get(cat, 0.0), 2)
+        diff, pct_change, status = _classify_category_movement(amt_a, amt_b)
+        is_good = (diff <= 0) if txn_type == 'expense' else (diff >= 0)
+        rows.append({
+            'name': cat,
+            'amount_a': amt_a,
+            'amount_b': amt_b,
+            'diff': diff,
+            'abs_diff': round(abs(diff), 2),
+            'pct_change': pct_change,
+            'status': status,
+            'is_good': is_good
+        })
+    rows.sort(key=lambda r: (r['abs_diff'], r['amount_a']), reverse=True)
+    return rows
+
+
+def _build_month_comparison(user_id, month_a, month_b):
+    keys = get_period_keys()
+    cutoff = keys['today_str']
+    month_a_label = _format_month_label(month_a)
+    month_b_label = _format_month_label(month_b)
+
+    txns_a = Transaction.query.filter(
+        Transaction.user_id == user_id,
+        Transaction.date.like(f'{month_a}%'),
+        Transaction.date <= cutoff
+    ).all()
+    txns_b = Transaction.query.filter(
+        Transaction.user_id == user_id,
+        Transaction.date.like(f'{month_b}%'),
+        Transaction.date <= cutoff
+    ).all()
+
+    income_a = round(sum(t.amount for t in txns_a if t.txn_type == 'income'), 2)
+    income_b = round(sum(t.amount for t in txns_b if t.txn_type == 'income'), 2)
+    income_diff = round(income_a - income_b, 2)
+    income_pct = compute_pct_change(income_a, income_b, month_b_label)
+
+    expense_a = round(sum(t.amount for t in txns_a if t.txn_type == 'expense'), 2)
+    expense_b = round(sum(t.amount for t in txns_b if t.txn_type == 'expense'), 2)
+    expense_diff = round(expense_a - expense_b, 2)
+    expense_pct = compute_pct_change(expense_a, expense_b, month_b_label)
+
+    savings_a = round(income_a - expense_a, 2)
+    savings_b = round(income_b - expense_b, 2)
+    savings_diff = round(savings_a - savings_b, 2)
+    savings_pct = compute_pct_change(savings_a, savings_b, month_b_label)
+
+    savings_rate_a = round((savings_a / income_a) * 100, 1) if income_a > 0 else 0.0
+    savings_rate_b = round((savings_b / income_b) * 100, 1) if income_b > 0 else 0.0
+    savings_rate_diff = round(savings_rate_a - savings_rate_b, 1)
+
+    expense_categories = _build_category_deltas(txns_a, txns_b, 'expense')
+    income_changes = _build_category_deltas(txns_a, txns_b, 'income')
+    top_expense_increases = sorted(
+        [c for c in expense_categories if c['diff'] > 0],
+        key=lambda c: c['diff'],
+        reverse=True
+    )
+    top_expense_decreases = sorted(
+        [c for c in expense_categories if c['diff'] < 0],
+        key=lambda c: c['diff']
+    )
+
+    chart_cats = sorted(
+        expense_categories,
+        key=lambda c: max(c['amount_a'], c['amount_b']),
+        reverse=True
+    )[:8]
+
+    return {
+        'month_a': month_a,
+        'month_b': month_b,
+        'month_a_label': month_a_label,
+        'month_b_label': month_b_label,
+        'is_month_a_in_progress': month_a == keys['current_month_key'],
+        'has_data_a': len(txns_a) > 0,
+        'has_data_b': len(txns_b) > 0,
+        'txn_count_a': len(txns_a),
+        'txn_count_b': len(txns_b),
+        'income_a': income_a,
+        'income_b': income_b,
+        'income_diff': income_diff,
+        'income_pct': income_pct,
+        'income_is_good': income_diff >= 0,
+        'expense_a': expense_a,
+        'expense_b': expense_b,
+        'expense_diff': expense_diff,
+        'expense_pct': expense_pct,
+        'expense_is_good': expense_diff <= 0,
+        'savings_a': savings_a,
+        'savings_b': savings_b,
+        'savings_diff': savings_diff,
+        'savings_pct': savings_pct,
+        'savings_is_good': savings_diff >= 0,
+        'savings_rate_a': savings_rate_a,
+        'savings_rate_b': savings_rate_b,
+        'savings_rate_diff': savings_rate_diff,
+        'expense_categories': expense_categories,
+        'income_changes': income_changes,
+        'top_expense_increases': top_expense_increases,
+        'top_expense_decreases': top_expense_decreases,
+        'chart_labels': [c['name'] for c in chart_cats],
+        'chart_month_a_vals': [c['amount_a'] for c in chart_cats],
+        'chart_month_b_vals': [c['amount_b'] for c in chart_cats]
+    }
+
+
+def _build_budget_saving_tips(user_id, month_a, seen_cats):
+    tips = []
+    extra_potential = 0.0
+    monthly_budgets = BudgetCategory.query.filter_by(user_id=user_id, period='Monthly').all()
+    year_key = month_a[:4]
+    for b in monthly_budgets:
+        live_spent = compute_budget_spent(user_id, b, month_key=month_a, year_key=year_key)
+        item = build_live_budget_item(b, live_spent)
+        cat_key = b.name.strip().lower()
+        if item['is_over']:
+            overage = round(item['spent'] - item['allocated'], 2)
+            incremental = round(max(overage - seen_cats.get(cat_key, 0.0), 0.0), 2)
+            extra_potential = round(extra_potential + incremental, 2)
+            tips.append({
+                'category': b.name,
+                'kind': 'over_budget',
+                'badge': 'Over Budget',
+                'title': f'{b.name} is {format_money(overage)} over your monthly limit',
+                'detail': (
+                    f'You spent {format_money(item["spent"])} against a {format_money(item["allocated"])} limit. '
+                    f'Staying within this budget saves {format_money(overage)}/month.'
+                ),
+                'potential': overage
+            })
+        elif item['is_alert']:
+            tips.append({
+                'category': b.name,
+                'kind': 'near_limit',
+                'badge': 'Near Limit',
+                'title': f'{b.name} has used {item["percentage"]}% of its budget',
+                'detail': (
+                    f'Only {format_money(item["remaining"])} left out of {format_money(item["allocated"])}. '
+                    f'Pausing non-essential purchases here keeps you on budget.'
+                ),
+                'potential': 0.0
+            })
+    return tips, extra_potential
+
+
+def _collect_saving_tips(user, comparison):
+    tips = []
+    seen_cats = {}
+    total_potential = 0.0
+    base_label = comparison['month_b_label']
+
+    for cat in comparison['top_expense_increases'][:3]:
+        diff = cat['diff']
+        pct = cat['pct_change']
+        pct_text = f' (+{pct}%)' if pct is not None else ' (new spending)'
+        tips.append({
+            'category': cat['name'],
+            'kind': 'spike',
+            'badge': 'Spending Spike',
+            'title': f'{cat["name"]} rose by {format_money(diff)}{pct_text}',
+            'detail': (
+                f'Your {cat["name"]} spending went from {format_money(cat["amount_b"])} in {base_label} '
+                f'to {format_money(cat["amount_a"])}. Bringing it back to {base_label} levels saves '
+                f'{format_money(diff)}/month.'
+            ),
+            'potential': diff
+        })
+        seen_cats[cat['name'].strip().lower()] = diff
+        total_potential = round(total_potential + diff, 2)
+
+    budget_tips, budget_extra = _build_budget_saving_tips(user.id, comparison['month_a'], seen_cats)
+    tips.extend(budget_tips)
+    total_potential = round(total_potential + budget_extra, 2)
+
+    if not tips and comparison['top_expense_decreases']:
+        best_cut = comparison['top_expense_decreases'][0]
+        tips.append({
+            'category': best_cut['name'],
+            'kind': 'win',
+            'badge': 'Great Cut',
+            'title': f'You cut {best_cut["name"]} by {format_money(best_cut["abs_diff"])}',
+            'detail': (
+                f'Great spending discipline! {best_cut["name"]} dropped from {format_money(best_cut["amount_b"])} '
+                f'to {format_money(best_cut["amount_a"])} compared to {base_label}.'
+            ),
+            'potential': 0.0
+        })
+
+    return tips, total_potential
+
+
+def _build_surplus_split(current_surplus, has_goals, total_goal_sip):
+    if current_surplus <= 0:
+        return {
+            'goals_amount': 0.0,
+            'investments_amount': 0.0,
+            'emergency_buffer_amount': 0.0,
+            'goals_pct': 0.0,
+            'investments_pct': 0.0,
+            'buffer_pct': 0.0
+        }
+
+    buffer_amt = round(current_surplus * 0.10, 2)
+    deployable = round(current_surplus - buffer_amt, 2)
+    if has_goals:
+        goal_target_share = round(deployable * 0.60, 2)
+        if total_goal_sip > 0 and goal_target_share > total_goal_sip:
+            goals_amt = round(total_goal_sip, 2)
+        else:
+            goals_amt = goal_target_share
+        invest_amt = round(max(deployable - goals_amt, 0.0), 2)
+    else:
+        goals_amt = 0.0
+        invest_amt = deployable
+
+    goals_pct = round((goals_amt / current_surplus) * 100, 1)
+    invest_pct = round((invest_amt / current_surplus) * 100, 1)
+    buffer_pct = round(max(100.0 - goals_pct - invest_pct, 0.0), 1)
+    return {
+        'goals_amount': goals_amt,
+        'investments_amount': invest_amt,
+        'emergency_buffer_amount': buffer_amt,
+        'goals_pct': goals_pct,
+        'investments_pct': invest_pct,
+        'buffer_pct': buffer_pct
+    }
+
+
+def _estimate_goal_months_saved(goal, base_monthly, extra_monthly):
+    rem = goal.remaining_amount
+    if rem <= 0 or base_monthly <= 0 or extra_monthly <= 0:
+        return 0.0
+    base_months = rem / base_monthly
+    boosted_months = rem / (base_monthly + extra_monthly)
+    return round(max(base_months - boosted_months, 0.0), 1)
+
+
+def _build_goal_allocation_plan(active_goals, goals_budget, extra_savings):
+    sorted_goals = sorted(
+        active_goals,
+        key=lambda g: (0 if g.computed_status == STATUS_AT_RISK else 1, g.target_date or '9999-12-31')
+    )
+    total_sip = round(sum(g.recommended_monthly_saving for g in sorted_goals), 2)
+    pool = round(max(goals_budget, 0.0), 2)
+    items = []
+    allocated_total = 0.0
+
+    for idx, g in enumerate(sorted_goals):
+        needed = round(g.recommended_monthly_saving, 2)
+        suggested = round(min(pool, needed), 2) if pool > 0 else 0.0
+        pool = round(max(pool - suggested, 0.0), 2)
+        allocated_total = round(allocated_total + suggested, 2)
+        gap = round(max(needed - suggested, 0.0), 2)
+        pace = suggested if suggested > 0 else needed
+        months_saved = _estimate_goal_months_saved(g, pace, extra_savings) if idx == 0 else 0.0
+        items.append({
+            'id': g.id,
+            'name': g.goal_name,
+            'goal_type': g.goal_type,
+            'status': g.computed_status,
+            'is_at_risk': g.computed_status == STATUS_AT_RISK,
+            'progress_pct': g.progress_pct,
+            'remaining_amount': g.remaining_amount,
+            'target_date': g.target_date,
+            'time_left_label': g.time_left_label,
+            'recommended_sip': needed,
+            'suggested_monthly': suggested,
+            'gap_amount': gap,
+            'is_covered': gap <= 0.01,
+            'months_saved_with_tips': months_saved
+        })
+
+    return {
+        'items': items,
+        'total_recommended_sip': total_sip,
+        'allocated_total': allocated_total,
+        'coverage_gap': round(max(total_sip - allocated_total, 0.0), 2)
+    }
+
+
+def _build_investment_allocation_plan(user_investments, invest_budget):
+    total_val = round(sum(i.current_value for i in user_investments), 2)
+    if not user_investments:
+        starter_specs = [
+            ('Emergency Cash Buffer', 30.0, 'Build 3 to 6 months of safe, liquid cash first'),
+            (ASSET_MUTUAL_FUND, 50.0, 'Start a diversified index or mutual fund SIP for long-term growth'),
+            ('Gold', 20.0, 'Add steady diversification to balance stock market swings')
+        ]
+        starter_items = [
+            {
+                'asset_type': name,
+                'current_pct': 0.0,
+                'target_pct': pct,
+                'gap_pct': pct,
+                'suggested_monthly': round(invest_budget * (pct / 100.0), 2),
+                'reason': desc
+            }
+            for name, pct, desc in starter_specs
+        ]
+        return {
+            'items': starter_items,
+            'has_investments': False,
+            'is_rebalance': False,
+            'invest_budget': invest_budget,
+            'total_portfolio_value': 0.0
+        }
+
+    breakdown = _build_allocation_breakdown(user_investments, total_val)
+    underweight = [b for b in breakdown if b['hint'] == 'Underweight']
+    if underweight:
+        total_gap = sum(abs(b['diff']) for b in underweight)
+        items = []
+        for b in underweight:
+            weight = abs(b['diff']) / total_gap if total_gap > 0 else (1.0 / len(underweight))
+            items.append({
+                'asset_type': b['type'],
+                'current_pct': b['share_pct'],
+                'target_pct': b['target_pct'],
+                'gap_pct': round(abs(b['diff']), 1),
+                'suggested_monthly': round(invest_budget * weight, 2),
+                'reason': f'Currently {b["share_pct"]}% of your portfolio vs. {b["target_pct"]}% target mix'
+            })
+        return {
+            'items': items,
+            'has_investments': True,
+            'is_rebalance': True,
+            'invest_budget': invest_budget,
+            'total_portfolio_value': total_val
+        }
+
+    balanced_specs = [
+        ('Equity', 45.0, 'Keep compounding long-term growth in your balanced portfolio'),
+        (ASSET_MUTUAL_FUND, 35.0, 'Continue steady monthly mutual fund contributions'),
+        ('Gold', 20.0, 'Maintain downside cushion alongside growth holdings')
+    ]
+    balanced_items = [
+        {
+            'asset_type': name,
+            'current_pct': next((b['share_pct'] for b in breakdown if b['type'] == name), 0.0),
+            'target_pct': pct,
+            'gap_pct': 0.0,
+            'suggested_monthly': round(invest_budget * (pct / 100.0), 2),
+            'reason': desc
+        }
+        for name, pct, desc in balanced_specs
+    ]
+    return {
+        'items': balanced_items,
+        'has_investments': True,
+        'is_rebalance': False,
+        'invest_budget': invest_budget,
+        'total_portfolio_value': total_val
+    }
+
+
+def _build_dashboard_moves(comparison, saving_tips, goal_plan, investment_plan, is_deficit, deficit_amount):
+    if is_deficit:
+        move_one = {
+            'tag': 'Priority Trim',
+            'tag_class': CLS_DELTA_BAD,
+            'title': f'Close your {format_money(deficit_amount)} monthly gap first',
+            'detail': (
+                saving_tips[0]['detail'] if saving_tips
+                else 'Review your largest spending categories before committing new money to investments.'
+            )
+        }
+    elif saving_tips:
+        first_tip = saving_tips[0]
+        move_one = {
+            'tag': first_tip['badge'],
+            'tag_class': CLS_DELTA_GOOD if first_tip['kind'] == 'win' else CLS_DELTA_BAD,
+            'title': first_tip['title'],
+            'detail': first_tip['detail']
+        }
+    else:
+        move_one = {
+            'tag': 'Steady Spending',
+            'tag_class': CLS_DELTA_GOOD,
+            'title': 'Your monthly spending is well under control',
+            'detail': f'Compare {comparison["month_a_label"]} against earlier months to spot seasonal patterns.'
+        }
+
+    if is_deficit:
+        move_two = {
+            'tag': 'Protect Goals',
+            'tag_class': 'delta-pill-neutral',
+            'title': 'Pause new investments until monthly cashflow is positive',
+            'detail': 'Once expenses are back below income, redirect your monthly surplus into goals and investments.'
+        }
+    elif goal_plan['items']:
+        top_goal = goal_plan['items'][0]
+        move_two = {
+            'tag': 'Top Goal Priority' if top_goal['is_at_risk'] else 'Goal Move',
+            'tag_class': CLS_DELTA_BAD if top_goal['is_at_risk'] else CLS_DELTA_GOOD,
+            'title': f'Put {format_money(top_goal["suggested_monthly"])} toward {top_goal["name"]}',
+            'detail': (
+                f'Target date {top_goal["target_date"]} ({top_goal["time_left_label"]}) — '
+                f'recommended SIP is {format_money(top_goal["recommended_sip"])}/month.'
+            )
+        }
+    else:
+        top_inv = investment_plan['items'][0]
+        move_two = {
+            'tag': 'Wealth Move',
+            'tag_class': CLS_DELTA_GOOD,
+            'title': f'Invest {format_money(top_inv["suggested_monthly"])} into {top_inv["asset_type"]}',
+            'detail': top_inv['reason']
+        }
+    return [move_one, move_two]
+
+
+def _build_savings_and_wealth_plan(user, comparison):
+    saving_tips, total_savings_potential = _collect_saving_tips(user, comparison)
+    current_surplus = round(max(comparison['savings_a'], 0.0), 2)
+    potential_surplus = round(current_surplus + total_savings_potential, 2)
+    is_deficit = comparison['savings_a'] < 0
+    deficit_amount = round(abs(comparison['savings_a']), 2) if is_deficit else 0.0
+
+    all_goals = Goal.query.filter_by(user_id=user.id).all()
+    active_goals = [g for g in all_goals if (g.current_amount or 0.0) < (g.target_amount or 0.0)]
+    user_investments = Investment.query.filter_by(user_id=user.id).all()
+    total_goal_sip = round(sum(g.recommended_monthly_saving for g in active_goals), 2)
+
+    surplus_split = _build_surplus_split(current_surplus, bool(active_goals), total_goal_sip)
+    goal_plan = _build_goal_allocation_plan(active_goals, surplus_split['goals_amount'], total_savings_potential)
+    investment_plan = _build_investment_allocation_plan(user_investments, surplus_split['investments_amount'])
+    dashboard_moves = _build_dashboard_moves(
+        comparison, saving_tips, goal_plan, investment_plan, is_deficit, deficit_amount
+    )
+
+    return {
+        'saving_tips': saving_tips,
+        'total_savings_potential': total_savings_potential,
+        'current_surplus': current_surplus,
+        'potential_surplus': potential_surplus,
+        'is_deficit': is_deficit,
+        'deficit_amount': deficit_amount,
+        'surplus_split': surplus_split,
+        'goal_plan': goal_plan,
+        'investment_plan': investment_plan,
+        'dashboard_moves': dashboard_moves
+    }
+
+
+def _resolve_compare_months(keys):
+    cur_m = keys['current_month_key']
+    prev_m = keys['prev_month_key']
+    prev_prev_m = _shift_month_key(cur_m, -2)
+
+    preset = request.args.get('preset', '').strip().lower()
+    req_a = request.args.get('month_a', '').strip()
+    req_b = request.args.get('month_b', '').strip()
+
+    if preset == PRESET_LAST_TWO:
+        return prev_m, prev_prev_m, PRESET_LAST_TWO
+    if _is_valid_month_key(req_a) and _is_valid_month_key(req_b):
+        if req_a == cur_m and req_b == prev_m:
+            return req_a, req_b, 'current'
+        if req_a == prev_m and req_b == prev_prev_m:
+            return req_a, req_b, PRESET_LAST_TWO
+        return req_a, req_b, 'custom'
+    return cur_m, prev_m, 'current'
+
+
+@app.route('/compare')
+@login_required
+def compare():
+    if not current_user.transactions:
+        seed_user_financial_profile(current_user)
+    if not current_user.investments and not current_user.goals:
+        seed_user_investments_and_goals(current_user)
+
+    keys = get_period_keys()
+    month_a, month_b, active_preset = _resolve_compare_months(keys)
+    available_months = _get_available_month_keys(current_user.id)
+    avail_keys = {m['key'] for m in available_months}
+    for extra_key in (month_a, month_b):
+        if extra_key not in avail_keys:
+            available_months.append({'key': extra_key, 'label': _format_month_label(extra_key)})
+    available_months.sort(key=lambda m: m['key'], reverse=True)
+
+    comparison = _build_month_comparison(current_user.id, month_a, month_b)
+    plan = _build_savings_and_wealth_plan(current_user, comparison)
+
+    return render_template(
+        'compare.html',
+        active_page='compare',
+        page_title='Compare & Save',
+        active_preset=active_preset,
+        available_months=available_months,
+        comparison=comparison,
+        plan=plan
     )
 
 

@@ -215,6 +215,69 @@
     </div>
   </div>
 
+  <div class="insights-widget-card">
+    <div class="card-header-flex">
+      <div>
+        <h3 class="card-title">Month-over-Month Insights &amp; Money Moves</h3>
+        <span class="card-caption">{{ mom_comparison.month_a_label }} compared with {{ mom_comparison.month_b_label }}</span>
+      </div>
+      <a href="{{ url_for('compare') }}" class="btn-text-link">See Full Comparison &amp; Plan &rarr;</a>
+    </div>
+
+    <div class="insights-summary-strip">
+      <div class="insight-pill-card">
+        <span class="insight-pill-label">Income vs. {{ mom_comparison.month_b_label }}</span>
+        <span class="delta-pill {% if mom_comparison.income_diff == 0 %}delta-pill-neutral{% elif mom_comparison.income_is_good %}delta-pill-good{% else %}delta-pill-bad{% endif %} font-mono">
+          {% if mom_comparison.income_diff > 0 %}+{% endif %}{{ format_money(mom_comparison.income_diff) }}
+        </span>
+      </div>
+
+      <div class="insight-pill-card">
+        <span class="insight-pill-label">Expenses vs. {{ mom_comparison.month_b_label }}</span>
+        {% if mom_comparison.expense_diff > 0 %}
+          <span class="delta-pill delta-pill-bad font-mono">Spent {{ format_money(mom_comparison.expense_diff) }} more</span>
+        {% elif mom_comparison.expense_diff < 0 %}
+          <span class="delta-pill delta-pill-good font-mono">Saved {{ format_money(mom_comparison.expense_diff|abs) }}</span>
+        {% else %}
+          <span class="delta-pill delta-pill-neutral font-mono">Unchanged</span>
+        {% endif %}
+      </div>
+
+      <div class="insight-pill-card">
+        {% if mom_comparison.top_expense_increases %}
+          <span class="insight-pill-label">Top Spending Spike</span>
+          <span class="delta-pill delta-pill-bad font-mono">
+            {{ mom_comparison.top_expense_increases[0].name }} +{{ format_money(mom_comparison.top_expense_increases[0].diff) }}
+          </span>
+        {% elif mom_comparison.top_expense_decreases %}
+          <span class="insight-pill-label">Biggest Spending Cut</span>
+          <span class="delta-pill delta-pill-good font-mono">
+            {{ mom_comparison.top_expense_decreases[0].name }} -{{ format_money(mom_comparison.top_expense_decreases[0].abs_diff) }}
+          </span>
+        {% else %}
+          <span class="insight-pill-label">Monthly Surplus</span>
+          <span class="delta-pill delta-pill-neutral font-mono">{{ format_money(wealth_plan.current_surplus) }}</span>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="insights-moves-grid">
+      {% for move in wealth_plan.dashboard_moves %}
+        <div class="insight-move-box">
+          <span class="delta-pill {{ move.tag_class }}">{{ move.tag }}</span>
+          <strong class="insight-move-title">{{ move.title }}</strong>
+          <p class="insight-move-desc">{{ move.detail }}</p>
+        </div>
+      {% endfor %}
+    </div>
+
+    <div class="insights-cta-row">
+      <a href="{{ url_for('compare') }}" class="btn-sm btn-primary" style="text-decoration:none;">See Full Comparison &amp; Plan &rarr;</a>
+      <a href="{{ url_for('goals') }}" class="btn-sm btn-secondary" style="text-decoration:none;">+ Fund a Goal</a>
+      <a href="{{ url_for('investments') }}" class="btn-sm btn-secondary" style="text-decoration:none;">+ Invest Surplus</a>
+    </div>
+  </div>
+
   <div class="recent-transactions-card">
     <div class="card-header-flex">
       <div>

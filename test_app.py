@@ -58,7 +58,7 @@ def test_fintech_platform():
         assert 'Active Goals' in goals_html
         assert '$' in goals_html
 
-        for route in ['/dashboard', '/expenses', '/income', '/budgets', '/accounts', '/categories', '/reports', '/settings']:
+        for route in ['/dashboard', '/expenses', '/income', '/budgets', '/history', '/compare', '/compare?preset=last_two', '/accounts', '/categories', '/reports', '/settings']:
             r = client.get(route)
             assert r.status_code == 200
 
