@@ -366,9 +366,9 @@
           <strong>Priority Savings Goals</strong>
           <a href="{{ url_for('goals') }}" class="btn-text-link">All Goals &rarr;</a>
         </div>
-        {% if plan.goal_plan.items %}
+        {% if plan.goal_plan.goals %}
           <div class="advisor-list">
-            {% for g in plan.goal_plan.items[:4] %}
+            {% for g in plan.goal_plan.goals[:4] %}
               <div class="advisor-item">
                 <div class="advisor-item-header">
                   <div class="advisor-title-cluster">
@@ -414,7 +414,7 @@
           <a href="{{ url_for('investments', tab='allocation') }}" class="btn-text-link">Asset Mix &rarr;</a>
         </div>
         <div class="advisor-list">
-          {% for inv in plan.investment_plan.items %}
+          {% for inv in plan.investment_plan.picks %}
             <div class="advisor-item">
               <div class="advisor-item-header">
                 <div class="advisor-title-cluster">

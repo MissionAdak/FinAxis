@@ -1884,7 +1884,7 @@ def _build_goal_allocation_plan(active_goals, goals_budget, extra_savings):
         })
 
     return {
-        'items': items,
+        'goals': items,
         'total_recommended_sip': total_sip,
         'allocated_total': allocated_total,
         'coverage_gap': round(max(total_sip - allocated_total, 0.0), 2)
@@ -1911,7 +1911,7 @@ def _build_investment_allocation_plan(user_investments, invest_budget):
             for name, pct, desc in starter_specs
         ]
         return {
-            'items': starter_items,
+            'picks': starter_items,
             'has_investments': False,
             'is_rebalance': False,
             'invest_budget': invest_budget,
@@ -1934,7 +1934,7 @@ def _build_investment_allocation_plan(user_investments, invest_budget):
                 'reason': f'Currently {b["share_pct"]}% of your portfolio vs. {b["target_pct"]}% target mix'
             })
         return {
-            'items': items,
+            'picks': items,
             'has_investments': True,
             'is_rebalance': True,
             'invest_budget': invest_budget,
@@ -1958,7 +1958,7 @@ def _build_investment_allocation_plan(user_investments, invest_budget):
         for name, pct, desc in balanced_specs
     ]
     return {
-        'items': balanced_items,
+        'picks': balanced_items,
         'has_investments': True,
         'is_rebalance': False,
         'invest_budget': invest_budget,
@@ -2000,8 +2000,8 @@ def _build_dashboard_moves(comparison, saving_tips, goal_plan, investment_plan, 
             'title': 'Pause new investments until monthly cashflow is positive',
             'detail': 'Once expenses are back below income, redirect your monthly surplus into goals and investments.'
         }
-    elif goal_plan['items']:
-        top_goal = goal_plan['items'][0]
+    elif goal_plan['goals']:
+        top_goal = goal_plan['goals'][0]
         move_two = {
             'tag': 'Top Goal Priority' if top_goal['is_at_risk'] else 'Goal Move',
             'tag_class': CLS_DELTA_BAD if top_goal['is_at_risk'] else CLS_DELTA_GOOD,
@@ -2012,7 +2012,7 @@ def _build_dashboard_moves(comparison, saving_tips, goal_plan, investment_plan, 
             )
         }
     else:
-        top_inv = investment_plan['items'][0]
+        top_inv = investment_plan['picks'][0]
         move_two = {
             'tag': 'Wealth Move',
             'tag_class': CLS_DELTA_GOOD,
