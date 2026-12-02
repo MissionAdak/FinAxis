@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Create Account — FinSight Platform{% endblock %}
+{% block title %}Create Account — FinAxis Platform{% endblock %}
 
 {% block body %}
 <div class="page-wrapper">
@@ -7,9 +7,9 @@
   <aside class="brand-panel">
     <div class="brand-inner">
       <div class="brand-logo">
-        <span class="logo-icon">&#9670;</span>
+        <img src="{{ url_for('static', filename='images/finaxis-icon.png') }}" alt="FinAxis Logo" class="auth-logo-img" />
         <div class="logo-meta">
-          <span class="logo-text">FinSight</span>
+          <span class="logo-text">FinAxis</span>
           <span class="logo-subtext">Milestone 1: Core Finance</span>
         </div>
       </div>
@@ -51,7 +51,7 @@
     <div class="form-card form-card-wide">
 
       <div class="form-header">
-        <div class="platform-tag">FinSight Workspace Registration</div>
+        <div class="platform-tag">FinAxis Workspace Registration</div>
         <h1 class="form-title">Create your finance account</h1>
         <p class="form-subtitle">Complete your profile to configure your multi-currency reporting and budget tracking portal.</p>
       </div>
@@ -278,12 +278,12 @@
           </div>
         </div>
 
-        <button type="submit" class="btn-primary" style="margin-top: 8px;">Register &amp; Open FinSight Workspace</button>
+        <button type="submit" class="btn-primary" style="margin-top: 8px;">Register &amp; Open FinAxis Workspace</button>
 
       </form>
 
       <p class="form-footer-link">
-        Already registered on FinSight? <a href="{{ url_for('login') }}">Sign in here</a>
+        Already registered on FinAxis? <a href="{{ url_for('login') }}">Sign in here</a>
       </p>
 
     </div>

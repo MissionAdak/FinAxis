@@ -1,6 +1,6 @@
 {% extends "base_app.html" %}
 
-{% block title %}Dashboard — FinSight{% endblock %}
+{% block title %}Dashboard — FinAxis{% endblock %}
 
 {% block content %}
 <div class="dashboard-content-grid">
@@ -57,7 +57,7 @@
 
   <div id="quickstart-guide-card" class="quickstart-card">
     <div class="quickstart-header">
-      <h3 class="quickstart-title">New to FinSight? Start in 3 Easy Steps</h3>
+      <h3 class="quickstart-title">New to FinAxis? Start in 3 Easy Steps</h3>
       <button type="button" class="quickstart-dismiss-btn" onclick="dismissQuickstartGuide()">Hide Guide &times;</button>
     </div>
     <div class="quickstart-steps">
@@ -368,13 +368,13 @@
     var card = document.getElementById('quickstart-guide-card');
     if (card) card.style.display = 'none';
     try {
-      localStorage.setItem('finsight_quickstart_dismissed', '1');
+      localStorage.setItem('finaxis_quickstart_dismissed', '1');
     } catch (e) {}
   }
 
   document.addEventListener('DOMContentLoaded', function() {
     try {
-      if (localStorage.getItem('finsight_quickstart_dismissed') === '1') {
+      if (localStorage.getItem('finaxis_quickstart_dismissed') === '1') {
         var card = document.getElementById('quickstart-guide-card');
         if (card) card.style.display = 'none';
       }

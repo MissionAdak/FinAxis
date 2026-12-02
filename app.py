@@ -14,7 +14,7 @@ from sqlalchemy import func
 from models import db, User, Transaction, BudgetCategory, Account, Investment, PortfolioHistory, Goal, GoalTransaction
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'finsight-secure-production-key-2024')
+app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'finaxis-secure-production-key-2024')
 app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('SQLALCHEMY_DATABASE_URI', 'sqlite:///users.db')
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['SESSION_COOKIE_HTTPONLY'] = True
@@ -203,7 +203,7 @@ COUNTRIES = [
 
 login_manager = LoginManager(app)
 login_manager.login_view = 'login'
-login_manager.login_message = 'Please sign in to access your FinSight workspace.'
+login_manager.login_message = 'Please sign in to access your FinAxis workspace.'
 login_manager.login_message_category = 'info'
 
 
@@ -890,7 +890,7 @@ def init_seed_demo_accounts():
             'email': 'admin@finance.com',
             'seed_secret': os.environ.get('DEMO_ADMIN_SECRET', 'admin123'),
             'role': 'admin',
-            'business': 'FinSight Enterprise Holdings',
+            'business': 'FinAxis Enterprise Holdings',
             'age': 36,
             'phone': '+91 98201 44521',
             'country': 'India',
@@ -2300,7 +2300,7 @@ def export_csv():
     output.seek(0)
     suffix_map = {'year': scope['target_year'], 'month': scope['target_month']}
     suffix = suffix_map.get(scope['period'], 'AllTime')
-    filename = f"FinSight_{suffix}_{current_user.fullname.replace(' ', '_')}_{datetime.now().strftime('%Y%m%d')}.csv"
+    filename = f"FinAxis_{suffix}_{current_user.fullname.replace(' ', '_')}_{datetime.now().strftime('%Y%m%d')}.csv"
     return Response(
         output.getvalue(),
         mimetype="text/csv",
@@ -2629,7 +2629,7 @@ def export_investments_csv():
         ])
 
     output.seek(0)
-    filename = f"FinSight_Holdings_{current_user.fullname.replace(' ', '_')}_{datetime.now().strftime('%Y%m%d')}.csv"
+    filename = f"FinAxis_Holdings_{current_user.fullname.replace(' ', '_')}_{datetime.now().strftime('%Y%m%d')}.csv"
     return Response(
         output.getvalue(),
         mimetype="text/csv",
@@ -3415,7 +3415,7 @@ def register():
         db.session.commit()
         seed_user_financial_profile(new_user)
 
-        flash('Your FinSight account has been registered successfully! You may now sign in.', 'success')
+        flash('Your FinAxis account has been registered successfully! You may now sign in.', 'success')
         return redirect(url_for('login'))
 
     return render_template(
@@ -3545,7 +3545,7 @@ def reset_password(token):
 @login_required
 def logout():
     logout_user()
-    flash('You have been securely logged out of FinSight.', 'success')
+    flash('You have been securely logged out of FinAxis.', 'success')
     return redirect(url_for('login'))
 
 
@@ -3553,5 +3553,5 @@ if __name__ == '__main__':
     with app.app_context():
         db.create_all()
         init_seed_demo_accounts()
-        print(" * FinSight Platform Initialized (Multi-Currency & Multi-Month Seeded).")
+        print(" * FinAxis Platform Initialized (Multi-Currency & Multi-Month Seeded).")
     app.run(debug=True, port=5000)

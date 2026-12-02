@@ -7,9 +7,9 @@
   <aside id="app-sidebar" class="app-sidebar">
     <div class="sidebar-brand">
       <div class="brand-logo-wrap">
-        <span class="logo-symbol">&#9670;</span>
+        <img src="{{ url_for('static', filename='images/finaxis-icon.png') }}" alt="FinAxis Logo" class="brand-logo-img" />
         <div class="brand-info">
-          <span class="brand-name">FinSight</span>
+          <span class="brand-name">FinAxis</span>
           <span class="brand-tagline">Simple Money Tracker</span>
         </div>
       </div>
@@ -232,7 +232,7 @@
           </div>
         </div>
 
-        <a href="{{ url_for('logout') }}" class="btn-logout" title="Sign out of FinSight">
+        <a href="{{ url_for('logout') }}" class="btn-logout" title="Sign out of FinAxis">
           Sign Out
         </a>
       </div>

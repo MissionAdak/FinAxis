@@ -1,6 +1,6 @@
 {% extends "base_app.html" %}
 
-{% block title %}Accounts &amp; Wallets — FinSight{% endblock %}
+{% block title %}Accounts &amp; Wallets — FinAxis{% endblock %}
 
 {% block content %}
 <div class="module-page-container">
@@ -75,7 +75,7 @@
     {% else %}
       <div class="empty-budget-state" style="grid-column: 1 / -1;">
         <div class="empty-state-title">No accounts added yet</div>
-        <p class="empty-state-desc">Add a bank account, wallet, or cash balance so FinSight can update it whenever you add income or expenses.</p>
+        <p class="empty-state-desc">Add a bank account, wallet, or cash balance so FinAxis can update it whenever you add income or expenses.</p>
         <button type="button" class="btn-action-primary" onclick="openModal('modal-add-account')">+ Add Your First Account</button>
       </div>
     {% endfor %}

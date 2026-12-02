@@ -1,6 +1,6 @@
 {% extends "base_app.html" %}
 
-{% block title %}Spending Categories — FinSight{% endblock %}
+{% block title %}Spending Categories — FinAxis{% endblock %}
 
 {% block content %}
 <div class="module-page-container">
@@ -100,7 +100,7 @@
       {% else %}
         <div class="empty-state-box">
           <div class="empty-state-title">No spending recorded for {{ period_label }}</div>
-          <p class="empty-state-desc">Once you add expenses in this period, FinSight automatically groups them here so you can spot your biggest costs.</p>
+          <p class="empty-state-desc">Once you add expenses in this period, FinAxis automatically groups them here so you can spot your biggest costs.</p>
           <button type="button" class="btn-qa btn-qa-expense" onclick="openTransactionModal('expense')">+ Add Expense</button>
         </div>
       {% endfor %}

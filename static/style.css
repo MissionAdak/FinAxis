@@ -203,6 +203,14 @@ a:hover {
   line-height: 1;
 }
 
+.brand-logo-img {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
+}
+
 .brand-info {
   display: flex;
   flex-direction: column;
@@ -1991,6 +1999,14 @@ a:hover {
 .logo-icon {
   font-size: 26px;
   color: #f97316;
+}
+
+.auth-logo-img {
+  width: 42px;
+  height: 42px;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
 }
 
 .logo-text {

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Sign In — FinSight Finance Management{% endblock %}
+{% block title %}Sign In — FinAxis Finance Management{% endblock %}
 
 {% block body %}
 <div class="page-wrapper">
@@ -7,9 +7,9 @@
   <aside class="brand-panel">
     <div class="brand-inner">
       <div class="brand-logo">
-        <span class="logo-icon">&#9670;</span>
+        <img src="{{ url_for('static', filename='images/finaxis-icon.png') }}" alt="FinAxis Logo" class="auth-logo-img" />
         <div class="logo-meta">
-          <span class="logo-text">FinSight</span>
+          <span class="logo-text">FinAxis</span>
           <span class="logo-subtext">Simple Money Tracker</span>
         </div>
       </div>
@@ -51,7 +51,7 @@
     <div class="form-card">
 
       <div class="form-header">
-        <div class="platform-tag">FinSight Portal Authentication</div>
+        <div class="platform-tag">FinAxis Portal Authentication</div>
         <h1 class="form-title">Sign in to your account</h1>
         <p class="form-subtitle">Select your login role and enter your registered credentials.</p>
       </div>
@@ -136,7 +136,7 @@
           </label>
         </div>
 
-        <button type="submit" class="btn-primary">Sign In to FinSight</button>
+        <button type="submit" class="btn-primary">Sign In to FinAxis</button>
 
       </form>
 

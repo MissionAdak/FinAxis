@@ -1,6 +1,6 @@
 {% extends "base_app.html" %}
 
-{% block title %}Financial Reports — FinSight{% endblock %}
+{% block title %}Financial Reports — FinAxis{% endblock %}
 
 {% block content %}
 <div class="module-page-container">
@@ -30,9 +30,9 @@
   <div class="printable-report-card">
     <div class="report-brand-bar">
       <div class="rep-brand-left">
-        <span class="logo-symbol">&#9670;</span>
+        <img src="{{ url_for('static', filename='images/finaxis-icon.png') }}" alt="FinAxis Logo" class="brand-logo-img" />
         <div>
-          <div class="rep-company-name">FinSight Money Summary</div>
+          <div class="rep-company-name">FinAxis Money Summary</div>
           <div class="rep-subtext">Report Period: {{ period_label }}</div>
         </div>
       </div>
@@ -142,7 +142,7 @@
 
     <div class="report-signoff-footer">
       <div class="signoff-note">
-        <strong>Summary Note:</strong> Automatically prepared by FinSight from your actual transactions (excluding future-dated entries).
+        <strong>Summary Note:</strong> Automatically prepared by FinAxis from your actual transactions (excluding future-dated entries).
       </div>
       <div class="signoff-badge">&#10003; Live &amp; Reconciled</div>
     </div>
