@@ -27,6 +27,56 @@
     </div>
   </div>
 
+  <section class="easy-report-card" aria-label="Easy Monthly Money Report">
+    <div class="easy-report-header">
+      <div>
+        <span class="easy-report-eyebrow">Beginner-Friendly Snapshot</span>
+        <h3 class="easy-report-title">Easy Monthly Money Report &bull; {{ period_label }}</h3>
+      </div>
+      <a href="{{ url_for('health') }}" class="easy-score-pill-link" title="View your full Financial Health & CIBIL report">
+        <span class="easy-score-label">Saving Score</span>
+        <strong class="font-mono">{{ saving_score.score }}/100</strong>
+        <span class="score-band-pill {{ saving_score.color_class }}">{{ saving_score.label }}</span>
+      </a>
+    </div>
+
+    <div class="easy-report-metrics">
+      <div class="easy-metric-box">
+        <span class="easy-metric-label">Money In (Total Income)</span>
+        <strong class="easy-metric-val font-mono text-blue">{{ format_money(total_income) }}</strong>
+        <span class="easy-metric-sub">All earnings recorded</span>
+      </div>
+      <div class="easy-metric-box">
+        <span class="easy-metric-label">Money Spent (Total Expenses)</span>
+        <strong class="easy-metric-val font-mono text-dark">{{ format_money(total_expense) }}</strong>
+        <span class="easy-metric-sub">All bills &amp; purchases</span>
+      </div>
+      <div class="easy-metric-box">
+        <span class="easy-metric-label">Money Saved / Net Profit</span>
+        <strong class="easy-metric-val font-mono {% if net_profit >= 0 %}text-green{% else %}text-danger{% endif %}">{{ format_money(net_profit) }}</strong>
+        <span class="easy-metric-sub">{{ operating_margin }}% savings rate</span>
+      </div>
+      <div class="easy-metric-box">
+        <span class="easy-metric-label">Remaining Budget</span>
+        {% if report_budget_allocated <= 0 %}
+          <strong class="easy-metric-val font-mono text-muted">No Limit Set</strong>
+          <span class="easy-metric-sub"><a href="{{ url_for('budgets') }}">Create budgets &rarr;</a></span>
+        {% elif report_budget_remaining >= 0 %}
+          <strong class="easy-metric-val font-mono text-green">{{ format_money(report_budget_remaining) }}</strong>
+          <span class="easy-metric-sub">Left of {{ format_money(report_budget_allocated) }} limit</span>
+        {% else %}
+          <strong class="easy-metric-val font-mono text-danger">-{{ format_money(report_budget_remaining|abs) }}</strong>
+          <span class="easy-metric-sub">Over your {{ format_money(report_budget_allocated) }} limit</span>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="easy-verdict-box">
+      <span class="easy-verdict-tag">Monthly Verdict</span>
+      <p class="easy-verdict-text">{{ monthly_verdict }}</p>
+    </div>
+  </section>
+
   <div class="printable-report-card">
     <div class="report-brand-bar">
       <div class="rep-brand-left">

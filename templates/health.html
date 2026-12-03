@@ -1,0 +1,363 @@
+{% extends "base_app.html" %}
+
+{% block title %}Financial Health &amp; CIBIL — FinAxis{% endblock %}
+
+{% block content %}
+<div class="page-container health-page">
+  <div class="page-header-row">
+    <div>
+      <h2 class="page-title">Financial Health &amp; CIBIL Score</h2>
+      <p class="page-subtitle">A simple, transparent checkup of your saving habits, investment strength, and credit health.</p>
+    </div>
+    <div class="page-actions">
+      <a href="{{ url_for('budgets') }}" class="btn-secondary">Manage Budgets</a>
+      <a href="{{ url_for('investments', tab='planner') }}" class="btn-primary">Plan Investments</a>
+    </div>
+  </div>
+
+  <div class="health-cibil-grid">
+    <div class="health-card cibil-gauge-card">
+      <div class="health-card-header">
+        <div>
+          <h3 class="chart-title">
+            CIBIL Credit Score
+            <button type="button" class="help-tip" data-tip="CIBIL ranges from 300 to 900. Lenders generally consider 750+ as Excellent for fast loan and card approvals." aria-label="What is a CIBIL score">?</button>
+          </h3>
+          <p class="chart-subtitle">
+            {% if health.cibil.is_override %}
+              Showing your saved custom CIBIL score (FinAxis estimate: {{ health.cibil.estimated_score }})
+            {% else %}
+              Estimated live from your FinAxis credit usage, budgets, and savings buffer
+            {% endif %}
+          </p>
+        </div>
+        <span class="score-band-pill {{ health.cibil.band_class }}">{{ health.cibil.band_label }}</span>
+      </div>
+
+      <div class="cibil-gauge-wrap">
+        <canvas
+          id="cibilGaugeChart"
+          data-score="{{ health.cibil.score }}"
+          data-color="{{ health.cibil.band_color }}"
+          data-band="{{ health.cibil.band_label }}"
+        ></canvas>
+        <div class="cibil-gauge-center">
+          <div class="cibil-score-num font-mono">{{ health.cibil.score }}</div>
+          <div class="cibil-score-max">out of 900</div>
+          <span class="cibil-source-tag">
+            {% if health.cibil.is_override %}Your Real Score{% else %}FinAxis Estimate{% endif %}
+          </span>
+        </div>
+      </div>
+
+      <div class="cibil-band-legend">
+        <div class="cibil-band-item"><span class="band-dot dot-poor"></span><span>300–549 Poor</span></div>
+        <div class="cibil-band-item"><span class="band-dot dot-fair"></span><span>550–649 Fair</span></div>
+        <div class="cibil-band-item"><span class="band-dot dot-good"></span><span>650–749 Good</span></div>
+        <div class="cibil-band-item"><span class="band-dot dot-excellent"></span><span>750–900 Excellent</span></div>
+      </div>
+
+      <form method="POST" action="{{ url_for('update_cibil') }}" class="cibil-override-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <label for="cibil-score-input" class="cibil-form-label">Know your actual CIBIL score? Enter it below (300–900):</label>
+        <div class="cibil-form-row">
+          <input
+            type="number"
+            id="cibil-score-input"
+            name="cibil_score"
+            min="300"
+            max="900"
+            step="1"
+            class="form-control font-mono cibil-input"
+            placeholder="e.g. 780"
+            value="{{ health.cibil.cibil_override if health.cibil.is_override else '' }}"
+          />
+          <button type="submit" class="btn-primary btn-auto-width">Save Score</button>
+          {% if health.cibil.is_override %}
+            <button type="submit" name="action" value="reset" class="btn-secondary btn-auto-width">Use Estimate</button>
+          {% endif %}
+        </div>
+      </form>
+
+      <div class="health-factors-list">
+        {% for f in health.cibil.factors %}
+          <div class="cibil-factor-row">
+            <div class="cibil-factor-top">
+              <strong>{{ f.name }}</strong>
+              <span class="kpi-badge {% if f.is_positive %}badge-success{% else %}badge-danger{% endif %} font-mono">{{ f.impact }}</span>
+            </div>
+            <p class="factor-detail-text">{{ f.detail }}</p>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="health-card cibil-trend-card">
+      <div class="health-card-header">
+        <div>
+          <h3 class="chart-title">6-Month CIBIL Score Trend</h3>
+          <p class="chart-subtitle">How your recent spending and saving discipline has shaped your credit health</p>
+        </div>
+        <span class="kpi-badge badge-info font-mono">300 – 900 Scale</span>
+      </div>
+
+      <div class="cibil-trend-canvas-wrap">
+        <canvas
+          id="cibilTrendChart"
+          data-labels="{{ health.cibil.labels|tojson|forceescape }}"
+          data-history="{{ health.cibil.history|tojson|forceescape }}"
+          data-color="{{ health.cibil.band_color }}"
+        ></canvas>
+      </div>
+
+      <div class="health-tips-box">
+        <div class="health-tips-title">How to Keep Your Credit Score Strong</div>
+        <ul class="health-tips-list">
+          {% for tip in health.cibil.tips %}
+            <li>{{ tip }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+
+      <div class="cibil-quick-stats">
+        <div class="cibil-mini-stat">
+          <span class="mini-stat-label">Credit Card Utilization</span>
+          <strong class="mini-stat-val font-mono {% if health.cibil.utilization_pct > 30 %}text-danger{% else %}text-green{% endif %}">{{ health.cibil.utilization_pct }}%</strong>
+          <span class="mini-stat-sub">{{ health.cibil.cc_count }} {{ 'card' if health.cibil.cc_count == 1 else 'cards' }} tracked</span>
+        </div>
+        <div class="cibil-mini-stat">
+          <span class="mini-stat-label">Safety Reserve Buffer</span>
+          <strong class="mini-stat-val font-mono text-blue">{{ health.cibil.buffer_months }} mos</strong>
+          <span class="mini-stat-sub">{{ format_money(health.cibil.total_reserves) }} total</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="health-scores-grid">
+    <div class="health-card score-detail-card">
+      <div class="score-card-top">
+        <div>
+          <h3 class="chart-title">
+            Saving Score
+            <button type="button" class="help-tip" data-tip="Scored out of 100 based on your monthly savings rate (50 pts), staying within monthly budgets (30 pts), and active goal progress (20 pts)." aria-label="How Saving Score works">?</button>
+          </h3>
+          <p class="chart-subtitle">Based on {{ health.saving.month_label }} cashflow, budgets &amp; goals</p>
+        </div>
+        <div class="score-ring-badge {{ health.saving.color_class }}">
+          <span class="score-big-num font-mono">{{ health.saving.score }}</span>
+          <span class="score-denom">/100</span>
+        </div>
+      </div>
+
+      <div class="score-meter-wrap">
+        <div class="score-meter-meta">
+          <span class="score-band-pill {{ health.saving.color_class }}">{{ health.saving.label }}</span>
+          <span class="font-mono text-sm text-muted">Savings Rate: <strong>{{ health.saving.savings_rate }}%</strong></span>
+        </div>
+        <div class="score-meter-track">
+          <div class="score-meter-fill {{ health.saving.color_class }}" data-width="{{ health.saving.score }}"></div>
+        </div>
+      </div>
+
+      <div class="health-factors-list">
+        {% for f in health.saving.factors %}
+          <div class="score-factor-item">
+            <div class="score-factor-header">
+              <span class="factor-name">{{ f.name }}</span>
+              <span class="factor-pts font-mono">{{ f.points }} / {{ f.max_points }} pts</span>
+            </div>
+            <div class="factor-bar-track">
+              <div class="factor-bar-fill" data-width="{{ f.pct }}"></div>
+            </div>
+            <p class="factor-detail-text">{{ f.detail }}</p>
+          </div>
+        {% endfor %}
+      </div>
+
+      <div class="health-tips-box">
+        <div class="health-tips-title">Simple Ways to Improve</div>
+        <ul class="health-tips-list">
+          {% for tip in health.saving.tips %}
+            <li>{{ tip }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+
+      <div class="score-card-actions">
+        <a href="{{ url_for('budgets') }}" class="btn-sm btn-primary" style="text-decoration:none;">Fix Budgets</a>
+        <a href="{{ url_for('goals', new=1) }}" class="btn-sm btn-secondary" style="text-decoration:none;">+ Add Goal</a>
+      </div>
+    </div>
+
+    <div class="health-card score-detail-card">
+      <div class="score-card-top">
+        <div>
+          <h3 class="chart-title">
+            Investment Score
+            <button type="button" class="help-tip" data-tip="Scored out of 100 based on diversification across asset classes (40 pts), target mix balance (30 pts), and portfolio growth & size (30 pts)." aria-label="How Investment Score works">?</button>
+          </h3>
+          <p class="chart-subtitle">Based on {{ health.investment.distinct_classes }} asset {{ 'class' if health.investment.distinct_classes == 1 else 'classes' }} &amp; {{ format_money(health.investment.total_portfolio_value) }} portfolio</p>
+        </div>
+        <div class="score-ring-badge {{ health.investment.color_class }}">
+          <span class="score-big-num font-mono">{{ health.investment.score }}</span>
+          <span class="score-denom">/100</span>
+        </div>
+      </div>
+
+      <div class="score-meter-wrap">
+        <div class="score-meter-meta">
+          <span class="score-band-pill {{ health.investment.color_class }}">{{ health.investment.label }}</span>
+          <span class="font-mono text-sm text-muted">Portfolio Return: <strong>{% if health.investment.overall_return_pct >= 0 %}+{% endif %}{{ health.investment.overall_return_pct }}%</strong></span>
+        </div>
+        <div class="score-meter-track">
+          <div class="score-meter-fill {{ health.investment.color_class }}" data-width="{{ health.investment.score }}"></div>
+        </div>
+      </div>
+
+      <div class="health-factors-list">
+        {% for f in health.investment.factors %}
+          <div class="score-factor-item">
+            <div class="score-factor-header">
+              <span class="factor-name">{{ f.name }}</span>
+              <span class="factor-pts font-mono">{{ f.points }} / {{ f.max_points }} pts</span>
+            </div>
+            <div class="factor-bar-track">
+              <div class="factor-bar-fill" data-width="{{ f.pct }}"></div>
+            </div>
+            <p class="factor-detail-text">{{ f.detail }}</p>
+          </div>
+        {% endfor %}
+      </div>
+
+      <div class="health-tips-box">
+        <div class="health-tips-title">Simple Ways to Improve</div>
+        <ul class="health-tips-list">
+          {% for tip in health.investment.tips %}
+            <li>{{ tip }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+
+      <div class="score-card-actions">
+        <a href="{{ url_for('investments', tab='allocation') }}" class="btn-sm btn-primary" style="text-decoration:none;">Rebalance Investments</a>
+        <a href="{{ url_for('investments', tab='planner') }}" class="btn-sm btn-secondary" style="text-decoration:none;">Open Return Calculator</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="health-disclaimer-bar">
+    <span class="disclaimer-icon" aria-hidden="true">&#9432;</span>
+    <span>Estimated CIBIL score is calculated from your FinAxis credit card usage and financial habits for educational planning.</span>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener('DOMContentLoaded', function() {
+    var isDark = document.documentElement.dataset.theme === 'dark';
+    var trackColor = isDark ? '#1f2937' : '#e2e8f0';
+    var gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+    var textColor = isDark ? '#94a3b8' : '#64748b';
+
+    var gaugeEl = document.getElementById('cibilGaugeChart');
+    if (gaugeEl && typeof Chart !== 'undefined') {
+      var score = Math.max(300, Math.min(900, Number(gaugeEl.dataset.score || '680')));
+      var fillColor = gaugeEl.dataset.color || '#2563eb';
+      var filledSpan = score - 300;
+      var remainingSpan = 900 - score;
+
+      new Chart(gaugeEl, {
+        type: 'doughnut',
+        data: {
+          labels: ['CIBIL Score', 'Remaining'],
+          datasets: [{
+            data: [filledSpan, remainingSpan],
+            backgroundColor: [fillColor, trackColor],
+            borderWidth: 0,
+            borderRadius: [10, 0]
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          rotation: -90,
+          circumference: 180,
+          cutout: '76%',
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: function(ctx) {
+                  if (ctx.dataIndex === 0) {
+                    return ' CIBIL Score: ' + score + ' / 900';
+                  }
+                  return ' Headroom to 900: ' + remainingSpan + ' pts';
+                }
+              }
+            }
+          }
+        }
+      });
+    }
+
+    var trendEl = document.getElementById('cibilTrendChart');
+    if (trendEl && typeof Chart !== 'undefined') {
+      var labels = JSON.parse(trendEl.dataset.labels || '[]');
+      var history = JSON.parse(trendEl.dataset.history || '[]');
+      var lineColor = trendEl.dataset.color || '#2563eb';
+      var minScore = history.length ? Math.max(300, Math.floor((Math.min.apply(null, history) - 40) / 50) * 50) : 550;
+      var maxScore = history.length ? Math.min(900, Math.ceil((Math.max.apply(null, history) + 40) / 50) * 50) : 900;
+      if (maxScore - minScore < 100) {
+        minScore = Math.max(300, maxScore - 150);
+      }
+
+      new Chart(trendEl, {
+        type: 'line',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: 'CIBIL Score',
+            data: history,
+            borderColor: lineColor,
+            backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : 'rgba(37, 99, 235, 0.10)',
+            borderWidth: 3,
+            tension: 0.32,
+            fill: true,
+            pointRadius: 4,
+            pointHoverRadius: 6,
+            pointBackgroundColor: lineColor
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: function(ctx) {
+                  return ' CIBIL Score: ' + ctx.parsed.y + ' / 900';
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              grid: { display: false },
+              ticks: { color: textColor }
+            },
+            y: {
+              min: minScore,
+              max: maxScore,
+              grid: { color: gridColor },
+              ticks: { color: textColor, stepSize: 50 }
+            }
+          }
+        }
+      });
+    }
+  });
+</script>
+{% endblock %}

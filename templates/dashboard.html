@@ -55,6 +55,61 @@
     </div>
   </div>
 
+  {% if budget_alerts %}
+    <div id="dashboard-budget-alert-strip" class="budget-alert-strip {% if budget_alerts|selectattr('is_over')|list %}alert-strip-danger{% else %}alert-strip-warning{% endif %}" role="alert">
+      <div class="alert-strip-content">
+        <span class="alert-strip-icon" aria-hidden="true">&#9888;</span>
+        <div class="alert-strip-text">
+          <strong>Budget Alert:</strong>
+          {% for a in budget_alerts[:3] %}
+            <span class="alert-strip-chip">
+              {{ a.category }}:
+              {% if a.is_over %}
+                Over by <strong class="font-mono">{{ format_money(a.over_by) }}</strong> ({{ a.pct }}%)
+              {% else %}
+                {{ a.pct }}% used (<span class="font-mono">{{ format_money(a.remaining) }}</span> left)
+              {% endif %}
+            </span>
+          {% endfor %}
+          {% if budget_alerts|length > 3 %}
+            <span class="alert-strip-more">+{{ budget_alerts|length - 3 }} more</span>
+          {% endif %}
+        </div>
+      </div>
+      <div class="alert-strip-actions">
+        <a href="{{ url_for('budgets') }}" class="btn-sm btn-secondary" style="text-decoration:none;">Review Budgets</a>
+        <button type="button" class="alert-strip-close" onclick="this.closest('.budget-alert-strip').style.display='none'" aria-label="Dismiss budget alert">&times;</button>
+      </div>
+    </div>
+  {% endif %}
+
+  <div class="finaxis-scores-strip">
+    <div class="scores-strip-left">
+      <div class="scores-strip-heading">
+        <span class="scores-strip-title">Your FinAxis Money Scores</span>
+        <span class="scores-strip-sub">Live checkup from your accounts, budgets &amp; portfolio</span>
+      </div>
+      <div class="scores-strip-pills">
+        <a href="{{ url_for('health') }}" class="score-mini-pill">
+          <span class="score-mini-label">Saving Score</span>
+          <strong class="score-mini-val font-mono">{{ health_scores.saving.score }}/100</strong>
+          <span class="score-band-pill {{ health_scores.saving.color_class }}">{{ health_scores.saving.label }}</span>
+        </a>
+        <a href="{{ url_for('health') }}" class="score-mini-pill">
+          <span class="score-mini-label">Investment Score</span>
+          <strong class="score-mini-val font-mono">{{ health_scores.investment.score }}/100</strong>
+          <span class="score-band-pill {{ health_scores.investment.color_class }}">{{ health_scores.investment.label }}</span>
+        </a>
+        <a href="{{ url_for('health') }}" class="score-mini-pill">
+          <span class="score-mini-label">CIBIL Score</span>
+          <strong class="score-mini-val font-mono">{{ health_scores.cibil.score }}/900</strong>
+          <span class="score-band-pill {{ health_scores.cibil.band_class }}">{{ health_scores.cibil.band_label }}</span>
+        </a>
+      </div>
+    </div>
+    <a href="{{ url_for('health') }}" class="btn-text-link scores-strip-cta">View Full Health &amp; CIBIL Report &rarr;</a>
+  </div>
+
   <div id="quickstart-guide-card" class="quickstart-card">
     <div class="quickstart-header">
       <h3 class="quickstart-title">New to FinAxis? Start in 3 Easy Steps</h3>
@@ -125,8 +180,8 @@
     <div class="kpi-card">
       <div class="kpi-top">
         <div>
-          <span class="kpi-label">Money Saved</span>
-          <div class="kpi-period-tag">{{ period_label }}</div>
+          <span class="kpi-label">Money Remaining (Saved)</span>
+          <div class="kpi-period-tag">{{ period_label }} &bull; Income &minus; Expenses</div>
         </div>
         <span class="kpi-icon-pill icon-savings">&#9670;</span>
       </div>
@@ -135,7 +190,7 @@
       </div>
       <div class="kpi-sub">
         <span class="{% if operating_margin >= 0 %}kpi-badge-positive{% else %}kpi-badge-negative{% endif %}">{{ operating_margin }}%</span>
-        <span>Income minus expenses &bull; saved from income</span>
+        <span>{% if net_profit >= 0 %}remaining after all expenses{% else %}spent above your income{% endif %}</span>
       </div>
     </div>
 
@@ -143,17 +198,19 @@
       <div class="kpi-top">
         <div>
           <span class="kpi-label">
-            Budget Utilization
-            <button type="button" class="help-tip" data-tip="Calculated automatically from your actual expenses matching each budget category." aria-label="What is Budget Utilization">?</button>
+            Budget Remaining
+            <button type="button" class="help-tip" data-tip="Calculated automatically as Budget Limit minus actual expenses matching each budget category." aria-label="What is Budget Remaining">?</button>
           </span>
           <div class="kpi-period-tag">{{ budget_scope_label }}</div>
         </div>
         <span class="kpi-icon-pill icon-budget">&#37;</span>
       </div>
-      <div class="kpi-figure text-blue font-mono">{{ budget_utilization }}%</div>
+      <div class="kpi-figure {% if budget_variance >= 0 %}text-green{% else %}text-danger{% endif %} font-mono">
+        {% if budget_variance >= 0 %}{{ format_money(budget_variance) }}{% else %}-{{ format_money(budget_variance|abs) }}{% endif %}
+      </div>
       <div class="kpi-sub">
-        <span class="{% if budget_variance >= 0 %}kpi-badge-neutral{% else %}kpi-badge-negative{% endif %}">{{ format_money(budget_variance|abs) }}</span>
-        <span>{% if budget_variance >= 0 %}left in your budget{% else %}over your budget{% endif %}</span>
+        <span class="{% if budget_variance >= 0 %}kpi-badge-neutral{% else %}kpi-badge-negative{% endif %}">{{ budget_utilization }}% used</span>
+        <span>{{ format_money(total_budget_spent) }} spent of {{ format_money(total_allocated) }}</span>
       </div>
     </div>
   </div>

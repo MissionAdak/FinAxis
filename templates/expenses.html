@@ -5,6 +5,31 @@
 {% block content %}
 <div class="module-page-container">
 
+  {% if budget_alerts %}
+    <div id="expenses-budget-alert-strip" class="budget-alert-strip {% if budget_alerts|selectattr('is_over')|list %}alert-strip-danger{% else %}alert-strip-warning{% endif %}" role="alert">
+      <div class="alert-strip-content">
+        <span class="alert-strip-icon" aria-hidden="true">&#9888;</span>
+        <div class="alert-strip-text">
+          <strong>Budget Alert:</strong>
+          {% for a in budget_alerts[:3] %}
+            <span class="alert-strip-chip">
+              {{ a.category }}:
+              {% if a.is_over %}
+                Over by <strong class="font-mono">{{ format_money(a.over_by) }}</strong> ({{ a.pct }}%)
+              {% else %}
+                {{ a.pct }}% used (<span class="font-mono">{{ format_money(a.remaining) }}</span> left)
+              {% endif %}
+            </span>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="alert-strip-actions">
+        <a href="{{ url_for('budgets') }}" class="btn-sm btn-secondary" style="text-decoration:none;">View Budgets</a>
+        <button type="button" class="alert-strip-close" onclick="this.closest('.budget-alert-strip').style.display='none'" aria-label="Dismiss budget alert">&times;</button>
+      </div>
+    </div>
+  {% endif %}
+
   <div class="module-summary-grid">
     <div class="kpi-card">
       <div class="kpi-top">
@@ -48,6 +73,40 @@
         <span>{{ all_time_count }} total expenses</span>
         <span>&bull;</span>
         <a href="{{ url_for('history') }}" class="btn-text-link">View Full History &rarr;</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="spent-remaining-strip">
+    <div class="sr-strip-box">
+      <div class="sr-strip-head">
+        <span class="sr-strip-label">Money Remaining After Expenses ({{ current_month_label }})</span>
+        <span class="sr-strip-formula font-mono">Income {{ format_money(this_month_income) }} &minus; Spent {{ format_money(this_month_total) }}</span>
+      </div>
+      <div class="sr-strip-value font-mono {% if this_month_remaining >= 0 %}text-green{% else %}text-danger{% endif %}">
+        {% if this_month_remaining >= 0 %}
+          {{ format_money(this_month_remaining) }} remaining
+        {% else %}
+          Shortfall of {{ format_money(this_month_remaining|abs) }}
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="sr-strip-divider"></div>
+
+    <div class="sr-strip-box">
+      <div class="sr-strip-head">
+        <span class="sr-strip-label">Monthly Budget Remaining</span>
+        <span class="sr-strip-formula font-mono">Limit {{ format_money(monthly_budget_allocated) }} &minus; Spent {{ format_money(monthly_budget_spent) }}</span>
+      </div>
+      <div class="sr-strip-value font-mono {% if monthly_budget_remaining >= 0 %}text-green{% else %}text-danger{% endif %}">
+        {% if monthly_budget_allocated <= 0 %}
+          <span class="text-muted">No monthly budgets set</span>
+        {% elif monthly_budget_remaining >= 0 %}
+          {{ format_money(monthly_budget_remaining) }} left in budget
+        {% else %}
+          Over budget by {{ format_money(monthly_budget_remaining|abs) }}
+        {% endif %}
       </div>
     </div>
   </div>

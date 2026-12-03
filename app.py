@@ -10,7 +10,7 @@ from itsdangerous import URLSafeTimedSerializer, SignatureExpired, BadTimeSignat
 from flask import Flask, render_template, redirect, url_for, request, flash, session, Response
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
-from sqlalchemy import func
+from sqlalchemy import func, text
 from models import db, User, Transaction, BudgetCategory, Account, Investment, PortfolioHistory, Goal, GoalTransaction
 
 app = Flask(__name__)
@@ -25,6 +25,29 @@ db.init_app(app)
 
 reset_serializer = URLSafeTimedSerializer(app.config['SECRET_KEY'])
 failed_login_attempts = {}
+_SCHEMA_MIGRATED = False
+
+
+def ensure_schema_migrations():
+    global _SCHEMA_MIGRATED
+    if _SCHEMA_MIGRATED:
+        return
+    try:
+        cols_rows = db.session.execute(text("PRAGMA table_info(users)")).fetchall()
+        if not cols_rows:
+            return
+        col_names = {row[1] for row in cols_rows}
+        if 'cibil_override' not in col_names:
+            db.session.execute(text("ALTER TABLE users ADD COLUMN cibil_override INTEGER"))
+            db.session.commit()
+        db.session.execute(
+            text("UPDATE users SET business_name = :new_name WHERE business_name = :old_name"),
+            {'new_name': 'FinAxis Enterprise Holdings', 'old_name': 'FinSight Enterprise Holdings'}
+        )
+        db.session.commit()
+        _SCHEMA_MIGRATED = True
+    except Exception:
+        db.session.rollback()
 
 PAY_CREDIT_CARD = 'Credit Card'
 PAY_BANK_TRANSFER = 'Bank Transfer'
@@ -214,7 +237,7 @@ def load_user(user_id):
 
 def get_user_currency_info():
     code = 'INR'
-    if current_user.is_authenticated and current_user.currency:
+    if current_user is not None and getattr(current_user, 'is_authenticated', False) and current_user.currency:
         code = current_user.currency
     curr = CURRENCIES.get(code, {'code': code, 'symbol': code, 'name': code})
     return curr['code'], curr['symbol']
@@ -287,6 +310,7 @@ def check_sufficient_balance(account, amount):
 
 @app.before_request
 def csrf_protect():
+    ensure_schema_migrations()
     if 'csrf_token' not in session:
         session['csrf_token'] = secrets.token_hex(32)
     if request.method == 'POST':
@@ -309,6 +333,8 @@ def _collect_budget_alerts(user):
                 'period': item['period'],
                 'spent': item['spent'],
                 'allocated': item['allocated'],
+                'remaining': item['remaining'],
+                'over_by': round(max(item['spent'] - item['allocated'], 0.0), 2),
                 'pct': item['percentage'],
                 'is_over': item['is_over'],
                 'thresh': item['alert_threshold']
@@ -884,6 +910,7 @@ def seed_user_investments_and_goals(user):
 
 
 def init_seed_demo_accounts():
+    ensure_schema_migrations()
     demo_specs = [
         {
             'fullname': 'Sarah Vance',
@@ -1215,6 +1242,7 @@ def dashboard():
     trend_labels, trend_income, trend_expense = _build_monthly_trends(all_transactions, keys['today_str'])
     mom_comparison = _build_month_comparison(current_user.id, keys['current_month_key'], keys['prev_month_key'])
     wealth_plan = _build_savings_and_wealth_plan(current_user, mom_comparison)
+    health_scores = _compute_financial_health_profile(current_user)
 
     return render_template(
         'dashboard.html',
@@ -1249,7 +1277,8 @@ def dashboard():
         trend_income=trend_income,
         trend_expense=trend_expense,
         mom_comparison=mom_comparison,
-        wealth_plan=wealth_plan
+        wealth_plan=wealth_plan,
+        health_scores=health_scores
     )
 
 
@@ -1257,10 +1286,34 @@ def dashboard():
 @login_required
 def expenses():
     data = _build_filtered_ledger(current_user.id, 'expense')
+    keys = get_period_keys()
+    cutoff = keys['today_str']
+    month_key = keys['current_month_key']
+    this_month_income = round(float(db.session.query(func.coalesce(func.sum(Transaction.amount), 0.0)).filter(
+        Transaction.user_id == current_user.id,
+        Transaction.txn_type == 'income',
+        Transaction.date.like(f'{month_key}%'),
+        Transaction.date <= cutoff
+    ).scalar() or 0.0), 2)
+    this_month_remaining = round(this_month_income - data['this_month_total'], 2)
+
+    monthly_budgets = BudgetCategory.query.filter_by(user_id=current_user.id, period='Monthly').all()
+    monthly_budget_allocated = round(sum(b.allocated for b in monthly_budgets), 2)
+    monthly_budget_spent = round(sum(
+        compute_budget_spent(current_user.id, b, month_key, keys['current_year_key'], cutoff)
+        for b in monthly_budgets
+    ), 2)
+    monthly_budget_remaining = round(monthly_budget_allocated - monthly_budget_spent, 2)
+
     return render_template(
         'expenses.html',
         active_page='expenses',
         page_title='Expenses',
+        this_month_income=this_month_income,
+        this_month_remaining=this_month_remaining,
+        monthly_budget_allocated=monthly_budget_allocated,
+        monthly_budget_spent=monthly_budget_spent,
+        monthly_budget_remaining=monthly_budget_remaining,
         **data
     )
 
@@ -2252,6 +2305,37 @@ def reports():
         if t.txn_type == 'expense':
             cat_breakdown[t.category] = cat_breakdown.get(t.category, 0.0) + t.amount
 
+    target_budget_period = 'Yearly' if (scope['period'] == 'year' and any(b['period'] == 'Yearly' for b in live_budgets)) else 'Monthly'
+    scoped_budgets = [b for b in live_budgets if b['period'] == target_budget_period] or live_budgets
+    report_budget_allocated = round(sum(b['allocated'] for b in scoped_budgets), 2)
+    report_budget_spent = round(sum(b['spent'] for b in scoped_budgets), 2)
+    report_budget_remaining = round(report_budget_allocated - report_budget_spent, 2)
+
+    top_expense_cat = None
+    top_expense_amt = 0.0
+    if cat_breakdown:
+        top_expense_cat, top_expense_amt = max(cat_breakdown.items(), key=lambda x: x[1])
+        top_expense_amt = round(top_expense_amt, 2)
+
+    if net_profit >= 0:
+        verdict_part1 = (
+            f"In {scope['period_label']}, you earned {format_money(total_income)}, "
+            f"spent {format_money(total_expense)}, and saved {format_money(net_profit)} "
+            f"({operating_margin}% of your income)."
+        )
+    else:
+        verdict_part1 = (
+            f"In {scope['period_label']}, you earned {format_money(total_income)} and "
+            f"spent {format_money(total_expense)}, leaving a shortfall of {format_money(abs(net_profit))}."
+        )
+    if top_expense_cat:
+        verdict_part2 = f" Your biggest expense was {top_expense_cat} ({format_money(top_expense_amt)})."
+    else:
+        verdict_part2 = " No expenses were recorded during this period."
+    monthly_verdict = verdict_part1 + verdict_part2
+
+    saving_score = _compute_saving_score(current_user, keys)
+
     return render_template(
         'reports.html',
         active_page='reports',
@@ -2270,6 +2354,11 @@ def reports():
         gross_margin=gross_margin,
         overheads_estimate=overheads_estimate,
         cat_breakdown=cat_breakdown,
+        report_budget_allocated=report_budget_allocated,
+        report_budget_spent=report_budget_spent,
+        report_budget_remaining=report_budget_remaining,
+        monthly_verdict=monthly_verdict,
+        saving_score=saving_score,
         today_date=datetime.now().strftime('%B %d, %Y')
     )
 
@@ -2446,7 +2535,8 @@ def investments():
     chart_values = [h.portfolio_value for h in history_records]
 
     top_holdings = sorted(inv_list, key=lambda x: x.current_value, reverse=True)[:5]
-    user_goals = Goal.query.filter_by(user_id=current_user.id).order_by(Goal.target_date.asc()).limit(4).all()
+    all_user_goals = Goal.query.filter_by(user_id=current_user.id).order_by(Goal.target_date.asc()).all()
+    user_goals = all_user_goals[:4]
     risk_profile = _determine_risk_profile(allocation_breakdown)
 
     latest_bench = chart_benchmark_returns[-1] if chart_benchmark_returns else 12.0
@@ -2454,6 +2544,21 @@ def investments():
     top_gainer = max(inv_list, key=lambda x: x.return_pct) if inv_list else None
     top_laggard = min(inv_list, key=lambda x: x.return_pct) if inv_list else None
     txns_history = _build_investment_txns_history(inv_list, current_user.id)
+
+    total_est_1yr_gain = round(sum(i.est_1yr_gain for i in inv_list), 2)
+    total_est_1yr_value = round(total_portfolio_value + total_est_1yr_gain, 2)
+    goal_linker_options = [
+        {
+            'id': g.id,
+            'name': g.goal_name,
+            'target': round(float(g.target_amount or 0.0), 2),
+            'saved': round(float(g.current_amount or 0.0), 2),
+            'remaining': g.remaining_amount
+        }
+        for g in all_user_goals
+        if g.remaining_amount > 0
+    ]
+    beginner_roadmap = _build_beginner_investment_roadmap(current_user, allocation_breakdown)
 
     return render_template(
         'investments.html',
@@ -2467,9 +2572,13 @@ def investments():
         overall_return_pct=overall_return_pct,
         today_change_value=today_change_value,
         today_change_pct=today_change_pct,
+        total_est_1yr_gain=total_est_1yr_gain,
+        total_est_1yr_value=total_est_1yr_value,
         allocation_breakdown=allocation_breakdown,
         top_holdings=top_holdings,
         goals_summary=user_goals,
+        goal_linker_options=goal_linker_options,
+        beginner_roadmap=beginner_roadmap,
         chart_labels=chart_labels,
         chart_portfolio_returns=chart_portfolio_returns,
         chart_benchmark_returns=chart_benchmark_returns,
@@ -2660,6 +2769,12 @@ def goals():
     goal_saved_amounts = [g.current_amount for g in user_goals]
     goal_target_amounts = [g.target_amount for g in user_goals]
 
+    keys = get_period_keys()
+    cashflow = _get_recent_month_cashflow(current_user, keys)
+    user_monthly_savings = round(cashflow['savings'], 2)
+    top_expense_category = cashflow['top_expense_category']
+    top_expense_amount = cashflow['top_expense_amount']
+
     return render_template(
         'goals.html',
         page_title='Financial Goal Planning',
@@ -2673,6 +2788,9 @@ def goals():
         goal_names=goal_names,
         goal_saved_amounts=goal_saved_amounts,
         goal_target_amounts=goal_target_amounts,
+        user_monthly_savings=user_monthly_savings,
+        top_expense_category=top_expense_category,
+        top_expense_amount=top_expense_amount,
         today_date=datetime.now().strftime('%Y-%m-%d')
     )
 
@@ -2912,6 +3030,578 @@ def delete_goal(goal_id):
     db.session.commit()
     flash(f'Savings goal "{name}" deleted successfully.', 'success')
     return redirect(url_for('goals'))
+
+
+def _classify_score_band(score):
+    if score >= 80:
+        return 'Excellent', 'score-excellent'
+    if score >= 60:
+        return 'Good', 'score-good'
+    if score >= 40:
+        return 'Fair', 'score-fair'
+    return 'Needs Work', 'score-needs-work'
+
+
+def _classify_cibil_band(score):
+    if score >= 750:
+        return 'Excellent', 'score-excellent', '#10b981'
+    if score >= 650:
+        return 'Good', 'score-good', '#2563eb'
+    if score >= 550:
+        return 'Fair', 'score-fair', '#f59e0b'
+    return 'Poor', 'score-needs-work', '#ef4444'
+
+
+def _get_recent_month_cashflow(user, keys=None):
+    keys = keys or get_period_keys()
+    cutoff = keys['today_str']
+    actual_txns = [
+        t for t in user.transactions
+        if t.date and t.date <= cutoff
+    ]
+    target_month = keys['current_month_key']
+    month_txns = [t for t in actual_txns if t.date.startswith(target_month)]
+    if not month_txns and actual_txns:
+        month_keys = sorted({t.date[:7] for t in actual_txns if len(t.date) >= 7}, reverse=True)
+        if month_keys:
+            target_month = month_keys[0]
+            month_txns = [t for t in actual_txns if t.date.startswith(target_month)]
+
+    m_in = round(sum(t.amount for t in month_txns if t.txn_type == 'income'), 2)
+    m_out = round(sum(t.amount for t in month_txns if t.txn_type == 'expense'), 2)
+    savings = round(m_in - m_out, 2)
+    savings_rate = round((savings / m_in) * 100, 1) if m_in > 0 else 0.0
+
+    cat_totals = {}
+    for t in month_txns:
+        if t.txn_type == 'expense':
+            cat_totals[t.category] = cat_totals.get(t.category, 0.0) + t.amount
+    top_cat = None
+    top_amt = 0.0
+    if cat_totals:
+        top_cat, top_amt = max(cat_totals.items(), key=lambda x: x[1])
+        top_amt = round(top_amt, 2)
+
+    return {
+        'month_key': target_month,
+        'month_label': _format_month_label(target_month),
+        'income': m_in,
+        'expense': m_out,
+        'savings': savings,
+        'savings_rate': savings_rate,
+        'top_expense_category': top_cat or 'discretionary spending',
+        'top_expense_amount': top_amt
+    }
+
+
+def _get_avg_monthly_expense(user, keys=None):
+    keys = keys or get_period_keys()
+    cutoff = keys['today_str']
+    expense_by_month = {}
+    for t in user.transactions:
+        if t.txn_type == 'expense' and t.date and t.date <= cutoff and len(t.date) >= 7:
+            mk = t.date[:7]
+            expense_by_month[mk] = expense_by_month.get(mk, 0.0) + t.amount
+    if not expense_by_month:
+        return 0.0
+    recent_months = sorted(expense_by_month.keys(), reverse=True)[:3]
+    avg_val = sum(expense_by_month[m] for m in recent_months) / len(recent_months)
+    return round(avg_val, 2)
+
+
+def _compute_saving_score(user, keys=None):
+    keys = keys or get_period_keys()
+    cf = _get_recent_month_cashflow(user, keys)
+    m_in = cf['income']
+    m_out = cf['expense']
+    savings_rate = cf['savings_rate']
+
+    if m_in <= 0 or savings_rate <= 0:
+        savings_pts = 0
+    elif savings_rate >= 30.0:
+        savings_pts = 50
+    elif savings_rate >= 20.0:
+        savings_pts = 38 + int(round(((savings_rate - 20.0) / 10.0) * 12.0))
+    else:
+        savings_pts = int(round((savings_rate / 20.0) * 38.0))
+    savings_pts = max(0, min(50, savings_pts))
+
+    monthly_budgets = [b for b in user.budgets if b.period == 'Monthly']
+    under_count = 0
+    over_names = []
+    for b in monthly_budgets:
+        sp = compute_budget_spent(user.id, b, cf['month_key'], keys['current_year_key'], keys['today_str'])
+        if sp <= b.allocated:
+            under_count += 1
+        else:
+            over_names.append(b.name)
+    if monthly_budgets:
+        budget_pts = int(round((under_count / len(monthly_budgets)) * 30.0))
+        budget_detail = f"{under_count} of {len(monthly_budgets)} monthly budgets stayed under limit."
+    else:
+        budget_pts = 12
+        budget_detail = "No monthly budgets set yet — create budgets to unlock up to 30 pts."
+
+    goals_list = list(user.goals)
+    on_track_count = sum(1 for g in goals_list if g.computed_status in ('On Track', 'Completed'))
+    funded_count = sum(1 for g in goals_list if (g.current_amount or 0.0) > 0)
+    if not goals_list:
+        goal_pts = 0
+        goal_detail = "No savings goals yet — start a goal to build steady momentum."
+    else:
+        avg_prog = sum(g.progress_pct for g in goals_list) / len(goals_list)
+        base_g = 6 if funded_count > 0 else 2
+        prog_g = int(round(min(avg_prog / 50.0, 1.0) * 8.0))
+        track_g = int(round((on_track_count / len(goals_list)) * 6.0))
+        goal_pts = max(0, min(20, base_g + prog_g + track_g))
+        goal_detail = f"{on_track_count} of {len(goals_list)} goals on track ({round(avg_prog, 1)}% avg funded)."
+
+    score = max(0, min(100, savings_pts + budget_pts + goal_pts))
+    label, color_class = _classify_score_band(score)
+
+    tips = []
+    if savings_rate < 20.0:
+        tips.append(f"Aim to save at least 20% of your monthly income (currently {savings_rate}% in {cf['month_label']}).")
+    else:
+        tips.append(f"Great habit! You saved {savings_rate}% of your income in {cf['month_label']} — automate part of it into a goal or SIP.")
+    if over_names:
+        tips.append(f"Trim spending in {over_names[0]} to bring all monthly budgets back under 100%.")
+    elif not monthly_budgets:
+        tips.append("Set monthly spending limits on your top 3 expense categories on the Budgets page.")
+    elif not goals_list or on_track_count < len(goals_list):
+        tips.append("Add a small monthly deposit toward your savings goals to keep every goal on track.")
+    else:
+        tips.append("All monthly budgets and goals are healthy — consider nudging your savings rate toward 30%.")
+
+    return {
+        'score': score,
+        'label': label,
+        'color_class': color_class,
+        'month_label': cf['month_label'],
+        'savings_rate': savings_rate,
+        'monthly_income': m_in,
+        'monthly_expense': m_out,
+        'monthly_savings': cf['savings'],
+        'budgets_under': under_count,
+        'budgets_total': len(monthly_budgets),
+        'goals_on_track': on_track_count,
+        'goals_total': len(goals_list),
+        'factors': [
+            {
+                'name': 'Monthly Savings Rate',
+                'points': savings_pts,
+                'max_points': 50,
+                'pct': round((savings_pts / 50.0) * 100, 1),
+                'detail': f"Saved {savings_rate}% ({format_money(cf['savings'])}) in {cf['month_label']}."
+            },
+            {
+                'name': 'Budget Discipline',
+                'points': budget_pts,
+                'max_points': 30,
+                'pct': round((budget_pts / 30.0) * 100, 1),
+                'detail': budget_detail
+            },
+            {
+                'name': 'Active Goal Progress',
+                'points': goal_pts,
+                'max_points': 20,
+                'pct': round((goal_pts / 20.0) * 100, 1),
+                'detail': goal_detail
+            }
+        ],
+        'tips': tips[:2]
+    }
+
+
+def _compute_investment_score(user, keys=None):
+    keys = keys or get_period_keys()
+    inv_list = list(user.investments)
+    total_val = round(sum(i.current_value for i in inv_list), 2)
+    total_inv = round(sum(i.invested_value for i in inv_list), 2)
+    overall_return_pct = round(((total_val - total_inv) / total_inv) * 100, 2) if total_inv > 0 else 0.0
+    allocation_breakdown = _build_allocation_breakdown(inv_list, total_val)
+
+    normalized_classes = {('Debt' if i.asset_type == 'Bond' else i.asset_type) for i in inv_list}
+    distinct_count = len(normalized_classes)
+    div_map = {0: 0, 1: 12, 2: 22, 3: 30, 4: 36}
+    div_pts = div_map.get(distinct_count, 40)
+
+    severe_imbalances = [b for b in allocation_breakdown if abs(b['diff']) > 15.0]
+    moderate_imbalances = [b for b in allocation_breakdown if 3.0 < abs(b['diff']) <= 15.0]
+    underweight_cats = [b['type'] for b in allocation_breakdown if b['hint'] == 'Underweight']
+    if not inv_list:
+        mix_pts = 0
+        mix_detail = "Add your first holding to evaluate your asset mix balance."
+    else:
+        mix_pts = max(0, min(30, 30 - (len(severe_imbalances) * 8) - (len(moderate_imbalances) * 3)))
+        if not severe_imbalances and not moderate_imbalances:
+            mix_detail = "Every asset class sits cleanly near its target share."
+        else:
+            mix_detail = f"{len(severe_imbalances)} severely & {len(moderate_imbalances)} mildly off-target classes."
+
+    avg_monthly_exp = _get_avg_monthly_expense(user, keys)
+    if not inv_list:
+        growth_pts = 0
+        months_covered = 0.0
+        growth_detail = "Start a small monthly SIP to put your savings to work."
+    else:
+        if overall_return_pct >= 10.0:
+            ret_sub = 15
+        elif overall_return_pct >= 5.0:
+            ret_sub = 12
+        elif overall_return_pct >= 0.0:
+            ret_sub = 9
+        elif overall_return_pct > -5.0:
+            ret_sub = 5
+        else:
+            ret_sub = 2
+
+        months_covered = round(total_val / avg_monthly_exp, 1) if avg_monthly_exp > 0 else (6.0 if total_val > 0 else 0.0)
+        if months_covered >= 12.0:
+            size_sub = 15
+        elif months_covered >= 6.0:
+            size_sub = 12
+        elif months_covered >= 3.0:
+            size_sub = 9
+        elif months_covered >= 1.0:
+            size_sub = 6
+        else:
+            size_sub = 3
+        growth_pts = max(0, min(30, ret_sub + size_sub))
+        growth_detail = f"{overall_return_pct:+.1f}% overall return • portfolio equals {months_covered} mos of expenses."
+
+    score = max(0, min(100, div_pts + mix_pts + growth_pts))
+    label, color_class = _classify_score_band(score)
+
+    tips = []
+    if distinct_count < 3:
+        tips.append("Spread your money across at least 3 asset types (such as Mutual Funds, Debt, and Gold) to lower risk.")
+    elif underweight_cats:
+        tips.append(f"Consider adding your next contribution to {underweight_cats[0]} to bring your asset mix closer to target.")
+    else:
+        tips.append(f"Nice diversification across {distinct_count} asset classes — review your mix every 6 months.")
+
+    if not inv_list:
+        tips.append("Use the Plan & Calculator tab on Investments to preview how even a small SIP grows over 12–60 months.")
+    elif overall_return_pct < 0:
+        tips.append("Stay patient during dips and avoid putting all your money into a single volatile stock.")
+    else:
+        tips.append("Keep investing steadily every month to grow your portfolio beyond 12 months of living expenses.")
+
+    return {
+        'score': score,
+        'label': label,
+        'color_class': color_class,
+        'distinct_classes': distinct_count,
+        'total_portfolio_value': total_val,
+        'overall_return_pct': overall_return_pct,
+        'factors': [
+            {
+                'name': 'Portfolio Diversification',
+                'points': div_pts,
+                'max_points': 40,
+                'pct': round((div_pts / 40.0) * 100, 1),
+                'detail': f"Invested across {distinct_count} distinct asset {'class' if distinct_count == 1 else 'classes'}."
+            },
+            {
+                'name': 'Target Mix Balance',
+                'points': mix_pts,
+                'max_points': 30,
+                'pct': round((mix_pts / 30.0) * 100, 1),
+                'detail': mix_detail
+            },
+            {
+                'name': 'Active Wealth Building & Returns',
+                'points': growth_pts,
+                'max_points': 30,
+                'pct': round((growth_pts / 30.0) * 100, 1),
+                'detail': growth_detail
+            }
+        ],
+        'tips': tips[:2]
+    }
+
+
+def _compute_cibil_score(user, saving_data=None, keys=None):
+    keys = keys or get_period_keys()
+    saving_data = saving_data or _compute_saving_score(user, keys)
+    monthly_income = saving_data['monthly_income']
+    avg_monthly_exp = _get_avg_monthly_expense(user, keys)
+
+    cc_accounts = [a for a in user.accounts if a.account_type == PAY_CREDIT_CARD]
+    cc_used = round(sum(abs(min(a.balance, 0.0)) for a in cc_accounts), 2)
+    default_card_limit = 50000.0 if (user.currency or 'INR') == 'INR' else 3000.0
+    per_card_limit = max(monthly_income * 2.0, default_card_limit)
+    total_cc_limit = round(per_card_limit * len(cc_accounts), 2) if cc_accounts else 0.0
+    utilization_pct = round((cc_used / total_cc_limit) * 100, 1) if total_cc_limit > 0 else 0.0
+
+    if not cc_accounts:
+        cc_adj = 25
+        cc_detail = "No credit card accounts linked — low debt exposure."
+    elif cc_used <= 0:
+        cc_adj = 75
+        cc_detail = "0% credit utilization — zero unpaid credit card balance."
+    elif utilization_pct <= 15.0:
+        cc_adj = 65
+        cc_detail = f"Very healthy {utilization_pct}% credit utilization ({format_money(cc_used)} used)."
+    elif utilization_pct <= 30.0:
+        cc_adj = 45
+        cc_detail = f"Healthy {utilization_pct}% credit utilization (under the 30% rule)."
+    elif utilization_pct <= 50.0:
+        cc_adj = 10
+        cc_detail = f"Moderate {utilization_pct}% utilization — try to keep card usage below 30%."
+    elif utilization_pct <= 75.0:
+        cc_adj = -35
+        cc_detail = f"High {utilization_pct}% utilization — paying down your card will boost CIBIL."
+    else:
+        cc_adj = -85
+        cc_detail = f"Very high {utilization_pct}% utilization — reduce card balances promptly."
+
+    b_total = saving_data['budgets_total']
+    b_under = saving_data['budgets_under']
+    b_ratio = (b_under / b_total) if b_total > 0 else 0.65
+    budget_adj = max(-25, min(40, int(round((b_ratio - 0.35) * 62.0))))
+    s_rate = saving_data['savings_rate']
+    if s_rate >= 20.0:
+        flow_adj = 35
+    elif s_rate >= 10.0:
+        flow_adj = 25
+    elif s_rate >= 0.0:
+        flow_adj = 12
+    else:
+        flow_adj = -35
+    disc_adj = budget_adj + flow_adj
+    disc_detail = f"{b_under}/{b_total} monthly budgets on target • {s_rate}% monthly savings rate." if b_total > 0 else f"{s_rate}% monthly savings rate."
+
+    liquid_accounts = round(sum(max(a.balance, 0.0) for a in user.accounts if a.account_type != PAY_CREDIT_CARD), 2)
+    inv_total = round(sum(i.current_value for i in user.investments), 2)
+    total_reserves = round(liquid_accounts + inv_total, 2)
+    buffer_months = round(total_reserves / avg_monthly_exp, 1) if avg_monthly_exp > 0 else (6.0 if total_reserves > 0 else 0.0)
+    if buffer_months >= 6.0:
+        buf_adj = 55
+    elif buffer_months >= 3.0:
+        buf_adj = 38
+    elif buffer_months >= 1.0:
+        buf_adj = 20
+    elif total_reserves > 0:
+        buf_adj = 5
+    else:
+        buf_adj = -25
+    buf_detail = f"{format_money(total_reserves)} in cash & investments (~{buffer_months} mos of expenses)."
+
+    estimated_score = max(300, min(900, int(round(680 + cc_adj + disc_adj + buf_adj))))
+    is_override = (user.cibil_override is not None and 300 <= user.cibil_override <= 900)
+    active_score = int(user.cibil_override) if is_override else estimated_score
+    band_label, band_class, band_color = _classify_cibil_band(active_score)
+
+    last_6 = get_last_6_months()
+    cutoff = keys['today_str']
+    actual_txns = [t for t in user.transactions if t.date and t.date <= cutoff]
+    cibil_labels = []
+    raw_monthly_scores = []
+    for m in last_6:
+        mk = m['key']
+        mlabel = m['label']
+        cibil_labels.append(mlabel)
+        m_in = sum(t.amount for t in actual_txns if t.txn_type == 'income' and t.date.startswith(mk))
+        m_out = sum(t.amount for t in actual_txns if t.txn_type == 'expense' and t.date.startswith(mk))
+        if m_in > 0:
+            sr = ((m_in - m_out) / m_in) * 100.0
+            m_flow = 35 if sr >= 20 else (22 if sr >= 10 else (8 if sr >= 0 else -30))
+        elif m_out > 0:
+            m_flow = -20
+        else:
+            m_flow = 10
+        raw_monthly_scores.append(max(300, min(900, int(round(680 + cc_adj + budget_adj + m_flow + buf_adj)))))
+
+    offset = active_score - raw_monthly_scores[-1] if raw_monthly_scores else 0
+    cibil_history = [max(300, min(900, int(round(v + offset)))) for v in raw_monthly_scores]
+    if cibil_history:
+        cibil_history[-1] = active_score
+
+    credit_tips = []
+    if cc_accounts and utilization_pct > 30.0:
+        credit_tips.append(f"Bring credit card usage under 30% (currently {utilization_pct}%) for the fastest score boost.")
+    else:
+        credit_tips.append("Keep credit card utilization under 30% and pay full statement balances on time each month.")
+    if buffer_months < 3.0:
+        credit_tips.append("Build at least 3 months of liquid emergency savings so unexpected bills never cause missed payments.")
+    else:
+        credit_tips.append("Your emergency reserve provides a strong cushion — avoid unnecessary hard credit inquiries.")
+
+    return {
+        'score': active_score,
+        'estimated_score': estimated_score,
+        'is_override': is_override,
+        'cibil_override': user.cibil_override,
+        'band_label': band_label,
+        'band_class': band_class,
+        'band_color': band_color,
+        'utilization_pct': utilization_pct,
+        'cc_used': cc_used,
+        'cc_count': len(cc_accounts),
+        'buffer_months': buffer_months,
+        'total_reserves': total_reserves,
+        'factors': [
+            {
+                'name': 'Credit Card Utilization',
+                'impact': f'{cc_adj:+d} pts',
+                'is_positive': cc_adj >= 0,
+                'detail': cc_detail
+            },
+            {
+                'name': 'Spending & Budget Consistency',
+                'impact': f'{disc_adj:+d} pts',
+                'is_positive': disc_adj >= 0,
+                'detail': disc_detail
+            },
+            {
+                'name': 'Emergency & Asset Buffer',
+                'impact': f'{buf_adj:+d} pts',
+                'is_positive': buf_adj >= 0,
+                'detail': buf_detail
+            }
+        ],
+        'labels': cibil_labels,
+        'history': cibil_history,
+        'tips': credit_tips[:2]
+    }
+
+
+def _compute_financial_health_profile(user):
+    keys = get_period_keys()
+    saving = _compute_saving_score(user, keys)
+    investment = _compute_investment_score(user, keys)
+    cibil = _compute_cibil_score(user, saving, keys)
+    return {
+        'saving': saving,
+        'investment': investment,
+        'cibil': cibil
+    }
+
+
+def _build_beginner_investment_roadmap(user, allocation_breakdown):
+    keys = get_period_keys()
+    cf = _get_recent_month_cashflow(user, keys)
+    avg_monthly_exp = _get_avg_monthly_expense(user, keys)
+    liquid_cash = round(sum(max(a.balance, 0.0) for a in user.accounts if a.account_type != PAY_CREDIT_CARD), 2)
+    three_month_target = round(avg_monthly_exp * 3.0, 2)
+    months_covered = round(liquid_cash / avg_monthly_exp, 1) if avg_monthly_exp > 0 else (3.0 if liquid_cash > 0 else 0.0)
+    safety_ok = (liquid_cash >= three_month_target) if three_month_target > 0 else (liquid_cash > 0)
+    safety_gap = round(max(three_month_target - liquid_cash, 0.0), 2)
+    safety_pct = min(round((liquid_cash / three_month_target) * 100, 1), 100.0) if three_month_target > 0 else (100.0 if liquid_cash > 0 else 0.0)
+
+    monthly_surplus = round(max(cf['savings'], 0.0), 2)
+    invest_share = 0.60 if safety_ok else 0.35
+    recommended_monthly = round(monthly_surplus * invest_share, 2) if monthly_surplus > 0 else 0.0
+
+    underweight_types = [b['type'] for b in allocation_breakdown if b['hint'] == 'Underweight']
+    debt_pct = 25 if safety_ok else 40
+    gold_pct = 15
+    growth_pct = 60 if safety_ok else 45
+
+    suggested_split = [
+        {
+            'bucket': 'Safe / Debt & Liquid Funds',
+            'pct': debt_pct,
+            'amount': round(recommended_monthly * (debt_pct / 100.0), 2),
+            'expected_rate': '7.5% p.a.',
+            'is_underweight': ('Debt' in underweight_types or 'Bond' in underweight_types or 'Cash' in underweight_types),
+            'reason': 'Protects your emergency cushion with steady, low-volatility returns.'
+        },
+        {
+            'bucket': 'Gold (Inflation Shield)',
+            'pct': gold_pct,
+            'amount': round(recommended_monthly * (gold_pct / 100.0), 2),
+            'expected_rate': '9% p.a.',
+            'is_underweight': ('Gold' in underweight_types),
+            'reason': 'Balances stock market swings and guards against rising prices.'
+        },
+        {
+            'bucket': 'Growth (Mutual Funds & Equity)',
+            'pct': growth_pct,
+            'amount': round(recommended_monthly * (growth_pct / 100.0), 2),
+            'expected_rate': '12% p.a.',
+            'is_underweight': ('Equity' in underweight_types or ASSET_MUTUAL_FUND in underweight_types or 'ETF' in underweight_types),
+            'reason': 'Long-term wealth engine through diversified index funds and quality stocks.'
+        }
+    ]
+
+    return {
+        'month_label': cf['month_label'],
+        'liquid_cash': liquid_cash,
+        'avg_monthly_expense': avg_monthly_exp,
+        'three_month_target': three_month_target,
+        'months_covered': months_covered,
+        'safety_ok': safety_ok,
+        'safety_gap': safety_gap,
+        'safety_pct': safety_pct,
+        'monthly_surplus': monthly_surplus,
+        'recommended_monthly': recommended_monthly,
+        'underweight_types': underweight_types,
+        'suggested_split': suggested_split
+    }
+
+
+def _flash_budget_threshold_alerts(user_id, category):
+    if not category:
+        return
+    keys = get_period_keys()
+    matched = BudgetCategory.query.filter(
+        BudgetCategory.user_id == user_id,
+        func.lower(BudgetCategory.name) == category.strip().lower()
+    ).all()
+    for b in matched:
+        spent = compute_budget_spent(user_id, b, keys['current_month_key'], keys['current_year_key'], keys['today_str'])
+        item = build_live_budget_item(b, spent)
+        if item['is_over']:
+            over_by = round(spent - b.allocated, 2)
+            flash(
+                f'Budget Alert: You exceeded your "{b.name}" budget by {format_money(over_by)} ({item["percentage"]}% used)!',
+                'danger'
+            )
+        elif item['is_alert']:
+            flash(
+                f'Budget Warning: "{b.name}" has reached {item["percentage"]}% of your {format_money(b.allocated)} limit ({format_money(item["remaining"])} remaining).',
+                'warning'
+            )
+
+
+@app.route('/health')
+@login_required
+def health():
+    if not current_user.budgets and not current_user.transactions:
+        seed_user_financial_profile(current_user)
+    profile = _compute_financial_health_profile(current_user)
+    return render_template(
+        'health.html',
+        active_page='health',
+        page_title='Financial Health & CIBIL',
+        health=profile
+    )
+
+
+@app.route('/health/cibil', methods=['POST'])
+@login_required
+def update_cibil():
+    action = request.form.get('action', '').strip().lower()
+    score_str = request.form.get('cibil_score', '').strip()
+
+    if action == 'reset' or score_str == '':
+        current_user.cibil_override = None
+        db.session.commit()
+        flash('Reset to FinAxis live estimated CIBIL score.', 'info')
+        return redirect(url_for('health'))
+
+    parsed = parse_finite_float(score_str)
+    if parsed is None or parsed != int(parsed) or not (300 <= int(parsed) <= 900):
+        flash('Please enter a valid whole-number CIBIL score between 300 and 900.', 'danger')
+        return redirect(url_for('health'))
+
+    current_user.cibil_override = int(parsed)
+    db.session.commit()
+    flash(f'Saved your actual CIBIL score ({current_user.cibil_override} / 900).', 'success')
+    return redirect(url_for('health'))
 
 
 @app.route('/settings')
@@ -3205,6 +3895,8 @@ def add_transaction():
     db.session.commit()
     label = 'Income' if parsed['txn_type'] == 'income' else 'Expense'
     flash(f'{label} "{parsed["title"]}" ({format_money(parsed["amount"])}) saved!', 'success')
+    if parsed['txn_type'] == 'expense':
+        _flash_budget_threshold_alerts(current_user.id, parsed['category'])
     return redirect(request.referrer or url_for('dashboard'))
 
 
@@ -3258,6 +3950,8 @@ def edit_transaction(txn_id):
 
     db.session.commit()
     flash(f'Transaction "{txn.title}" updated successfully.', 'success')
+    if parsed['txn_type'] == 'expense':
+        _flash_budget_threshold_alerts(current_user.id, parsed['category'])
     return redirect(request.referrer or url_for('dashboard'))
 
 
@@ -3552,6 +4246,7 @@ def logout():
 if __name__ == '__main__':
     with app.app_context():
         db.create_all()
+        ensure_schema_migrations()
         init_seed_demo_accounts()
         print(" * FinAxis Platform Initialized (Multi-Currency & Multi-Month Seeded).")
     app.run(debug=True, port=5000)

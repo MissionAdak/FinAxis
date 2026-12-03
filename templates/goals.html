@@ -10,11 +10,104 @@
       <p class="page-subtitle">Set a target amount, add money at your own pace, and track how close you are.</p>
     </div>
     <div class="page-actions">
+      <button type="button" class="btn-secondary" id="toggle-goal-planner-btn" onclick="toggleGoalPlannerCard()">
+        Hide Planner
+      </button>
       <button type="button" class="btn-primary" onclick="openAddGoalModal()">
         <span class="btn-plus-icon">+</span> New Goal
       </button>
     </div>
   </div>
+
+  <section
+    id="goal-purchase-planner"
+    class="goal-planner-card"
+    data-monthly-savings="{{ user_monthly_savings }}"
+    data-top-category="{{ top_expense_category }}"
+    data-today="{{ today_date }}"
+    data-compare-url="{{ url_for('compare') }}"
+  >
+    <div class="goal-planner-header">
+      <div>
+        <h3 class="chart-title">
+          Plan a Goal / Purchase
+          <button type="button" class="help-tip" data-tip="Enter what you want to buy, what you already have saved, and how many months you have — FinAxis calculates your exact monthly saving plan." aria-label="How the goal planner works">?</button>
+        </h3>
+        <p class="chart-subtitle">Try an example or type your own purchase to see exactly how much to save every month.</p>
+      </div>
+      <div class="preset-chips-row">
+        <button type="button" class="preset-chip active" data-name="Laptop" data-type="Major Purchase" data-total="60000" data-initial="15000" data-months="10" data-rate="0" onclick="applyGoalPreset(this)">Laptop ({{ format_money(60000) }})</button>
+        <button type="button" class="preset-chip" data-name="Emergency Fund" data-type="Emergency" data-total="100000" data-initial="20000" data-months="12" data-rate="6" onclick="applyGoalPreset(this)">Emergency Fund</button>
+        <button type="button" class="preset-chip" data-name="Vacation Trip" data-type="Travel" data-total="40000" data-initial="5000" data-months="8" data-rate="0" onclick="applyGoalPreset(this)">Trip</button>
+      </div>
+    </div>
+
+    <div class="goal-planner-body" id="goal-planner-body">
+      <div class="goal-planner-inputs">
+        <div class="form-row">
+          <div class="form-group flex-2">
+            <label for="gp-name" class="form-label">What are you planning to buy / save for?</label>
+            <input type="text" id="gp-name" class="form-control" value="Laptop" placeholder="e.g. Laptop, Emergency Fund, Trip" oninput="recalcGoalPlanner()" />
+          </div>
+          <div class="form-group flex-1">
+            <label for="gp-months" class="form-label">Target Timeline (Months)</label>
+            <input type="number" id="gp-months" class="form-control font-mono" value="10" min="1" max="360" step="1" oninput="recalcGoalPlanner()" />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group flex-1">
+            <label for="gp-total" class="form-label">Total Money Needed ({{ currency_symbol }})</label>
+            <input type="number" id="gp-total" class="form-control font-mono" value="60000" min="1" step="any" oninput="recalcGoalPlanner()" />
+          </div>
+          <div class="form-group flex-1">
+            <label for="gp-initial" class="form-label">Initial Contribution / Already Saved ({{ currency_symbol }})</label>
+            <input type="number" id="gp-initial" class="form-control font-mono" value="15000" min="0" step="any" oninput="recalcGoalPlanner()" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="gp-rate" class="form-label">Optional Expected Investment Return (% per year)</label>
+          <div class="gp-rate-row">
+            <input type="number" id="gp-rate" class="form-control font-mono gp-rate-input" value="0" min="0" max="50" step="0.5" oninput="recalcGoalPlanner()" />
+            <div class="preset-chips-row">
+              <button type="button" class="preset-chip active" data-rate="0" onclick="setGoalPlannerRate(this)">0% Plain Saving</button>
+              <button type="button" class="preset-chip" data-rate="10" onclick="setGoalPlannerRate(this)">10% Balanced SIP</button>
+              <button type="button" class="preset-chip" data-rate="12" onclick="setGoalPlannerRate(this)">12% Growth SIP</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="goal-planner-output">
+        <div class="gp-breakdown-grid">
+          <div class="gp-stat-box">
+            <span class="gp-stat-label">Remaining Money Needed</span>
+            <strong class="gp-stat-val font-mono" id="gp-out-remaining">{{ format_money(45000) }}</strong>
+            <span class="gp-stat-sub" id="gp-out-formula">Total &minus; Initial saved</span>
+          </div>
+          <div class="gp-stat-box gp-stat-primary">
+            <span class="gp-stat-label">Monthly Saving Needed (Simple Saving)</span>
+            <strong class="gp-stat-val font-mono text-blue" id="gp-out-monthly">{{ format_money(4500) }} / month</strong>
+            <span class="gp-stat-sub" id="gp-out-months-sub">for 10 months</span>
+          </div>
+        </div>
+
+        <div class="gp-invest-callout" id="gp-invest-callout">
+          <span class="gp-callout-badge">If Invested</span>
+          <span id="gp-invest-text"></span>
+        </div>
+
+        <div class="gp-afford-banner" id="gp-afford-banner"></div>
+
+        <div class="gp-cta-row">
+          <button type="button" class="btn-primary btn-auto-width" id="btn-create-planned-goal" onclick="createPlannedGoalNow()">
+            Create This Goal Now &rarr;
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <div class="kpi-grid">
     <div class="kpi-card">
@@ -465,7 +558,156 @@
     }
   }
 
+  var goalPlannerSelectedType = 'Major Purchase';
+
+  function toggleGoalPlannerCard() {
+    var body = document.getElementById('goal-planner-body');
+    var btn = document.getElementById('toggle-goal-planner-btn');
+    if (!body || !btn) return;
+    var isHidden = body.classList.toggle('collapsed');
+    btn.textContent = isHidden ? 'Show Planner' : 'Hide Planner';
+  }
+
+  function applyGoalPreset(btn) {
+    var parent = btn.closest('.preset-chips-row');
+    if (parent) {
+      parent.querySelectorAll('.preset-chip').forEach(function(c) { c.classList.remove('active'); });
+    }
+    btn.classList.add('active');
+    document.getElementById('gp-name').value = btn.dataset.name || 'Laptop';
+    document.getElementById('gp-total').value = btn.dataset.total || '60000';
+    document.getElementById('gp-initial').value = btn.dataset.initial || '15000';
+    document.getElementById('gp-months').value = btn.dataset.months || '10';
+    document.getElementById('gp-rate').value = btn.dataset.rate || '0';
+    goalPlannerSelectedType = btn.dataset.type || 'Major Purchase';
+    recalcGoalPlanner();
+  }
+
+  function setGoalPlannerRate(btn) {
+    var parent = btn.closest('.preset-chips-row');
+    if (parent) {
+      parent.querySelectorAll('.preset-chip').forEach(function(c) { c.classList.remove('active'); });
+    }
+    btn.classList.add('active');
+    var rateEl = document.getElementById('gp-rate');
+    if (rateEl && btn.dataset.rate !== undefined) {
+      rateEl.value = btn.dataset.rate;
+    }
+    recalcGoalPlanner();
+  }
+
+  function computeGoalTargetDateIso(baseIso, monthsToAdd) {
+    var parts = (baseIso || '').split('-');
+    var dt = (parts.length === 3)
+      ? new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]))
+      : new Date();
+    dt.setMonth(dt.getMonth() + Math.max(1, monthsToAdd));
+    var y = dt.getFullYear();
+    var m = String(dt.getMonth() + 1).padStart(2, '0');
+    var d = String(dt.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + d;
+  }
+
+  function inferGoalTypeFromName(name) {
+    var low = (name || '').toLowerCase();
+    if (low.includes('emergency') || low.includes('rainy')) return 'Emergency';
+    if (low.includes('trip') || low.includes('vacation') || low.includes('travel')) return 'Travel';
+    if (low.includes('home') || low.includes('house') || low.includes('flat')) return 'Home';
+    if (low.includes('retire')) return 'Retirement';
+    if (low.includes('college') || low.includes('study') || low.includes('education') || low.includes('course')) return 'Education';
+    return goalPlannerSelectedType || 'Major Purchase';
+  }
+
+  function escapePlannerHtml(str) {
+    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function recalcGoalPlanner() {
+    var card = document.getElementById('goal-purchase-planner');
+    if (!card) return;
+
+    var total = Math.max(0, Number.parseFloat(document.getElementById('gp-total').value) || 0);
+    var initial = Math.max(0, Number.parseFloat(document.getElementById('gp-initial').value) || 0);
+    var months = Math.max(1, Math.min(360, Number.parseInt(document.getElementById('gp-months').value, 10) || 1));
+    var userRate = Math.max(0, Math.min(50, Number.parseFloat(document.getElementById('gp-rate').value) || 0));
+
+    var remaining = Math.max(0, Math.round((total - initial) * 100) / 100);
+    var simpleMonthly = Math.round((remaining / months) * 100) / 100;
+
+    var remEl = document.getElementById('gp-out-remaining');
+    var formulaEl = document.getElementById('gp-out-formula');
+    var moEl = document.getElementById('gp-out-monthly');
+    var moSubEl = document.getElementById('gp-out-months-sub');
+
+    if (remEl) remEl.textContent = formatClientMoney(remaining);
+    if (formulaEl) formulaEl.textContent = formatClientMoney(total) + ' − ' + formatClientMoney(initial);
+    if (moEl) moEl.textContent = formatClientMoney(simpleMonthly) + ' / month';
+    if (moSubEl) moSubEl.textContent = 'for ' + months + (months === 1 ? ' month' : ' months');
+
+    var compareRate = userRate > 0 ? userRate : 12;
+    var r = (compareRate / 100) / 12;
+    var sipMonthly = simpleMonthly;
+    if (remaining > 0 && r > 0 && months > 1) {
+      var fvFactor = (Math.pow(1 + r, months) - 1) / r;
+      if (fvFactor > 0) {
+        sipMonthly = Math.round((remaining / fvFactor) * 100) / 100;
+      }
+    }
+    var totalYouPutIn = Math.round((sipMonthly * months) * 100) / 100;
+    var interestWork = Math.max(0, Math.round((remaining - totalYouPutIn) * 100) / 100);
+
+    var investTextEl = document.getElementById('gp-invest-text');
+    if (investTextEl) {
+      if (remaining <= 0) {
+        investTextEl.innerHTML = 'You already have enough saved to cover this goal immediately!';
+      } else {
+        investTextEl.innerHTML = 'At <strong>' + compareRate + '% p.a.</strong>, you only need <strong>' + formatClientMoney(sipMonthly) + '/mo</strong> via SIP — investment returns earn <strong>' + formatClientMoney(interestWork) + '</strong> of the target for you!';
+      }
+    }
+
+    var effectiveMonthly = userRate > 0 ? sipMonthly : simpleMonthly;
+    var userSavings = Number.parseFloat(card.dataset.monthlySavings || '0') || 0;
+    var topCat = escapePlannerHtml(card.dataset.topCategory || 'your top spending category');
+    var compareUrl = card.dataset.compareUrl || '/compare';
+    var affordEl = document.getElementById('gp-afford-banner');
+
+    if (affordEl) {
+      if (remaining <= 0) {
+        affordEl.className = 'gp-afford-banner afford-good';
+        affordEl.innerHTML = '<strong>Ready to buy!</strong> Your initial contribution already meets the target.';
+      } else if (userSavings > 0 && effectiveMonthly <= userSavings) {
+        affordEl.className = 'gp-afford-banner afford-good';
+        affordEl.innerHTML = '<strong>&#10003; Fits comfortably</strong> in your current <strong>' + formatClientMoney(userSavings) + '/mo</strong> savings!';
+      } else {
+        var gap = Math.round(Math.max(effectiveMonthly - Math.max(userSavings, 0), 0) * 100) / 100;
+        affordEl.className = 'gp-afford-banner afford-warn';
+        affordEl.innerHTML = '<strong>Stretch goal:</strong> Trim <strong>' + formatClientMoney(gap) + '/mo</strong> from <strong>' + topCat + '</strong> on <a href="' + compareUrl + '">Compare &amp; Save</a> to hit this target on time.';
+      }
+    }
+  }
+
+  function createPlannedGoalNow() {
+    var card = document.getElementById('goal-purchase-planner');
+    var name = (document.getElementById('gp-name').value || '').trim() || 'My Savings Goal';
+    var total = Math.max(1, Number.parseFloat(document.getElementById('gp-total').value) || 0);
+    var initial = Math.max(0, Number.parseFloat(document.getElementById('gp-initial').value) || 0);
+    var months = Math.max(1, Number.parseInt(document.getElementById('gp-months').value, 10) || 12);
+    var rate = Math.max(0, Number.parseFloat(document.getElementById('gp-rate').value) || 0);
+    var baseToday = card ? (card.dataset.today || '') : '';
+    var targetDate = computeGoalTargetDateIso(baseToday, months);
+
+    openAddGoalModal();
+    document.getElementById('add-goal-name').value = name;
+    document.getElementById('add-goal-type').value = inferGoalTypeFromName(name);
+    document.getElementById('add-goal-target').value = String(total);
+    document.getElementById('add-goal-current').value = String(initial);
+    document.getElementById('add-goal-date').value = targetDate;
+    document.getElementById('add-goal-rate').value = String(rate);
+    checkAddGoalBalance();
+  }
+
   document.addEventListener('DOMContentLoaded', function() {
+    recalcGoalPlanner();
     if (window.location.search.includes('new=1')) {
       openAddGoalModal();
     }

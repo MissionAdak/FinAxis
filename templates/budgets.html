@@ -5,6 +5,30 @@
 {% block content %}
 <div class="module-page-container">
 
+  {% if budget_alerts %}
+    <div id="budgets-alert-strip" class="budget-alert-strip {% if budget_alerts|selectattr('is_over')|list %}alert-strip-danger{% else %}alert-strip-warning{% endif %}" role="alert">
+      <div class="alert-strip-content">
+        <span class="alert-strip-icon" aria-hidden="true">&#9888;</span>
+        <div class="alert-strip-text">
+          <strong>Active Budget Alert:</strong>
+          {% for a in budget_alerts %}
+            <span class="alert-strip-chip">
+              {{ a.category }} ({{ a.period }}):
+              {% if a.is_over %}
+                Over by <strong class="font-mono">{{ format_money(a.over_by) }}</strong> ({{ a.pct }}% used)
+              {% else %}
+                {{ a.pct }}% used &bull; <span class="font-mono">{{ format_money(a.remaining) }}</span> left
+              {% endif %}
+            </span>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="alert-strip-actions">
+        <button type="button" class="alert-strip-close" onclick="this.closest('.budget-alert-strip').style.display='none'" aria-label="Dismiss budget alert">&times;</button>
+      </div>
+    </div>
+  {% endif %}
+
   <div class="budget-compare-banner">
     <div class="budget-compare-card">
       <div class="budget-compare-header">
@@ -32,6 +56,15 @@
         <div class="compare-metric">
           <span class="compare-label">Monthly Spent</span>
           <strong class="font-mono {% if total_monthly_spent > total_monthly_allocated and total_monthly_allocated > 0 %}text-danger{% else %}text-dark{% endif %}">{{ format_money(total_monthly_spent) }} ({{ monthly_pct }}%)</strong>
+        </div>
+        {% set monthly_remaining = total_monthly_allocated - total_monthly_spent %}
+        <div class="compare-metric">
+          <span class="compare-label">Budget Remaining</span>
+          {% if monthly_remaining >= 0 %}
+            <strong class="font-mono text-green">{{ format_money(monthly_remaining) }} left</strong>
+          {% else %}
+            <strong class="font-mono text-danger">Over by {{ format_money(monthly_remaining|abs) }}</strong>
+          {% endif %}
         </div>
       </div>
     </div>
@@ -62,6 +95,15 @@
         <div class="compare-metric">
           <span class="compare-label">Yearly Spent</span>
           <strong class="font-mono {% if total_yearly_spent > total_yearly_allocated and total_yearly_allocated > 0 %}text-danger{% else %}text-dark{% endif %}">{{ format_money(total_yearly_spent) }} ({{ yearly_pct }}%)</strong>
+        </div>
+        {% set yearly_remaining = total_yearly_allocated - total_yearly_spent %}
+        <div class="compare-metric">
+          <span class="compare-label">Budget Remaining</span>
+          {% if yearly_remaining >= 0 %}
+            <strong class="font-mono text-green">{{ format_money(yearly_remaining) }} left</strong>
+          {% else %}
+            <strong class="font-mono text-danger">Over by {{ format_money(yearly_remaining|abs) }}</strong>
+          {% endif %}
         </div>
       </div>
     </div>

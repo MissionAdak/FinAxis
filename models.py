@@ -38,6 +38,7 @@ class User(UserMixin, BaseModel):
     country               = db.Column(db.String(100), default='India')
     currency              = db.Column(db.String(10), default='INR')
     theme                 = db.Column(db.String(10), default='light')
+    cibil_override        = db.Column(db.Integer, nullable=True)
     income_sources        = db.Column(db.String(255), nullable=True)
     financial_preferences = db.Column(db.String(255), nullable=True)
 
@@ -202,6 +203,28 @@ class Investment(BaseModel):
     @property
     def day_change_value(self):
         return round(self.current_value * ((self.day_change_pct or 0.0) / 100.0), 2)
+
+    @property
+    def expected_annual_rate(self):
+        rates = {
+            'Equity': 12.0,
+            'Mutual Fund': 12.0,
+            'ETF': 11.0,
+            'Gold': 9.0,
+            'Debt': 7.5,
+            'Bond': 7.0,
+            'Cash': 4.0,
+            'Other': 8.0,
+        }
+        return rates.get(self.asset_type, 8.0)
+
+    @property
+    def est_1yr_gain(self):
+        return round(self.current_value * (self.expected_annual_rate / 100.0), 2)
+
+    @property
+    def est_1yr_value(self):
+        return round(self.current_value + self.est_1yr_gain, 2)
 
     def __repr__(self):
         return f'<Investment {self.asset_name} ({self.asset_type}): {self.current_value}>'

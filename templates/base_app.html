@@ -52,6 +52,10 @@
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
         <span>Goals</span>
       </a>
+      <a href="{{ url_for('health') }}" class="nav-item {% if active_page == 'health' %}active{% endif %}">
+        <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+        <span>Health &amp; CIBIL</span>
+      </a>
 
       <div class="sidebar-section-label">ACCOUNT &amp; TOOLS</div>
       <a href="{{ url_for('accounts') }}" class="nav-item {% if active_page == 'accounts' %}active{% endif %}">
@@ -243,7 +247,7 @@
         <output class="toast-stack" aria-live="polite">
           {% for category, message in messages %}
             <div class="toast-alert toast-{{ category }}">
-              <span class="toast-icon">{% if category == 'danger' %}&#33;{% else %}&#10003;{% endif %}</span>
+              <span class="toast-icon">{% if category == 'danger' %}&#33;{% elif category == 'warning' %}&#9888;{% else %}&#10003;{% endif %}</span>
               <span class="toast-text">{{ message }}</span>
               <button type="button" class="toast-close-btn" onclick="dismissToast(this.parentElement)" aria-label="Dismiss notification">&times;</button>
               <span class="toast-progress-bar"></span>
@@ -845,9 +849,10 @@
     });
     animateKpiNumbers();
     document.querySelectorAll('.toast-alert').forEach(function(toast) {
+      var stayMs = (toast.classList.contains('toast-danger') || toast.classList.contains('toast-warning')) ? 8000 : 5000;
       setTimeout(function() {
         dismissToast(toast);
-      }, 5000);
+      }, stayMs);
     });
   });
 </script>

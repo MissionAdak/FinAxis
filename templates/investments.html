@@ -36,6 +36,9 @@
     <button type="button" class="subnav-tab {% if active_tab == 'performance' %}active{% endif %}" data-tab="performance" onclick="switchInvTab('performance')">
       Performance &amp; Risk
     </button>
+    <button type="button" class="subnav-tab {% if active_tab == 'planner' %}active{% endif %}" data-tab="planner" onclick="switchInvTab('planner')">
+      Plan &amp; Calculator
+    </button>
   </div>
 
   <div id="inv-tab-overview" class="inv-tab-pane {% if active_tab == 'overview' %}active{% endif %}">
@@ -52,7 +55,10 @@
           <span class="kpi-badge {% if overall_return >= 0 %}badge-success{% else %}badge-danger{% endif %} font-mono">
             {% if overall_return >= 0 %}+{% endif %}{{ overall_return_pct }}% Overall
           </span>
-          <span class="kpi-meta">Current value in {{ currency_code }}</span>
+          <span class="kpi-meta">
+            Est. 1-Yr: <strong class="font-mono text-green">{{ format_money(total_est_1yr_value) }}</strong> (+{{ format_money(total_est_1yr_gain) }})
+            <button type="button" class="help-tip" data-tip="Estimated 1-year portfolio value based on typical historical yearly return rates per asset type (Equity/MF 12%, ETF 11%, Gold 9%, Debt 7.5%, Cash 4%). Actual returns vary." aria-label="About 1-year estimate">?</button>
+          </span>
         </div>
       </div>
 
@@ -203,7 +209,10 @@
                 <th>Investment</th>
                 <th>Type</th>
                 <th class="text-right">Current Value</th>
-                <th class="text-right">Invested</th>
+                <th class="text-right">
+                  Est. 1-Yr Value
+                  <button type="button" class="help-tip" data-tip="Projected 1-year value using typical category benchmarks (Equity/MF 12%, Gold 9%, Debt 7.5%, Cash 4%). Estimates only." aria-label="About estimated 1-year value">?</button>
+                </th>
                 <th class="text-right">Return</th>
               </tr>
             </thead>
@@ -220,7 +229,10 @@
                     <span class="tag-category tag-type-{{ h.asset_type|lower|replace(' ', '-') }}">{{ h.asset_type }}</span>
                   </td>
                   <td class="text-right font-mono font-bold">{{ format_money(h.current_value) }}</td>
-                  <td class="text-right font-mono text-muted">{{ format_money(h.invested_value) }}</td>
+                  <td class="text-right font-mono">
+                    <div class="est-val-main">{{ format_money(h.est_1yr_value) }}</div>
+                    <div class="est-val-sub text-green">+{{ format_money(h.est_1yr_gain) }} ({{ h.expected_annual_rate }}%)</div>
+                  </td>
                   <td class="text-right font-mono {% if h.return_pct >= 0 %}text-green{% else %}text-red{% endif %}">
                     {% if h.return_pct >= 0 %}+{% endif %}{{ h.return_pct }}%
                   </td>
@@ -321,6 +333,10 @@
               <th class="text-right">Current Value</th>
               <th class="text-right">Profit / Loss</th>
               <th class="text-right">Return</th>
+              <th class="text-right">
+                Est. 1-Yr Value &amp; Gain
+                <button type="button" class="help-tip" data-tip="Estimated 1-year value and gain based on standard annual return benchmarks (Equity/MF 12%, ETF 11%, Gold 9%, Debt 7.5%, Bond 7%, Cash 4%). This is an estimate, not guaranteed." aria-label="About estimated 1-year returns">?</button>
+              </th>
               <th class="text-center">Actions</th>
             </tr>
           </thead>
@@ -349,6 +365,10 @@
                     {% if inv.return_pct >= 0 %}+{% endif %}{{ inv.return_pct }}%
                   </span>
                 </td>
+                <td class="text-right font-mono">
+                  <div class="est-val-main">{{ format_money(inv.current_value) }} &rarr; {{ format_money(inv.est_1yr_value) }}</div>
+                  <div class="est-val-sub text-green">+{{ format_money(inv.est_1yr_gain) }} at {{ inv.expected_annual_rate }}%</div>
+                </td>
                 <td class="text-center">
                   <div class="table-actions-row">
                     <button type="button" class="action-btn action-edit" title="Edit investment" aria-label="Edit investment" data-id="{{ inv.id }}" data-name="{{ inv.asset_name }}" data-qty="{{ inv.quantity }}" data-buy="{{ inv.purchase_price }}" data-curr="{{ inv.current_price }}" data-day="{{ inv.day_change_pct or 0.0 }}" data-notes="{{ inv.notes or '' }}" onclick="openEditInvestmentModal(this)">
@@ -365,7 +385,7 @@
               </tr>
             {% else %}
               <tr>
-                <td colspan="10">
+                <td colspan="11">
                   <div class="empty-state-box">
                     <div class="empty-state-title">No investments added yet</div>
                     <p class="empty-state-desc">Add your first stock, mutual fund, bond, or gold holding to track its profit and loss.</p>
@@ -550,6 +570,209 @@
       </div>
     </div>
   </div>
+
+  <div id="inv-tab-planner" class="inv-tab-pane {% if active_tab == 'planner' %}active{% endif %}">
+    <div class="planner-main-grid">
+      <div class="planner-card">
+        <div class="chart-header">
+          <div>
+            <h3 class="chart-title">
+              Investment Return Calculator
+              <button type="button" class="help-tip" data-tip="See instantly how much a one-time investment (Lumpsum) or monthly SIP can grow over time." aria-label="About return calculator">?</button>
+            </h3>
+            <p class="chart-subtitle">Adjust amount, months, or return rate — everything updates live</p>
+          </div>
+          <div class="calc-mode-toggle" role="group" aria-label="Investment mode">
+            <button type="button" class="calc-mode-btn active" id="mode-lumpsum-btn" onclick="setInvCalcMode('lumpsum', this)">One-Time (Lumpsum)</button>
+            <button type="button" class="calc-mode-btn" id="mode-sip-btn" onclick="setInvCalcMode('sip', this)">Monthly SIP</button>
+          </div>
+        </div>
+
+        <div class="planner-inputs-stack">
+          <div class="form-group">
+            <label for="inv-calc-amount" class="form-label" id="inv-calc-amount-label">One-Time Investment Amount ({{ currency_symbol }})</label>
+            <input type="number" id="inv-calc-amount" class="form-control font-mono" value="10000" min="1" step="any" oninput="recalcInvPlanner()" />
+          </div>
+
+          <div class="form-group">
+            <div class="slider-label-row">
+              <label for="inv-calc-months" class="form-label">Duration in Months</label>
+              <span class="slider-readout font-mono" id="inv-calc-duration-tag">12 months (1.0 yr)</span>
+            </div>
+            <div class="slider-input-pair">
+              <input type="range" id="inv-calc-months-range" class="planner-range-slider" min="1" max="240" value="12" oninput="syncInvMonths('range')" aria-label="Duration in months slider" />
+              <input type="number" id="inv-calc-months" class="form-control font-mono slider-num-input" min="1" max="240" value="12" oninput="syncInvMonths('num')" />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="inv-calc-rate" class="form-label">Expected Yearly Return (%)</label>
+            <input type="number" id="inv-calc-rate" class="form-control font-mono" value="12" min="0" max="50" step="0.5" oninput="recalcInvPlanner()" />
+            <div class="preset-chips-row">
+              <button type="button" class="preset-chip" data-rate="7" data-asset-type="Debt" onclick="applyReturnPreset(this)">FD / Debt 7%</button>
+              <button type="button" class="preset-chip" data-rate="9" data-asset-type="Gold" onclick="applyReturnPreset(this)">Gold 9%</button>
+              <button type="button" class="preset-chip active" data-rate="12" data-asset-type="Mutual Fund" onclick="applyReturnPreset(this)">Mutual Fund 12%</button>
+              <button type="button" class="preset-chip" data-rate="15" data-asset-type="Equity" onclick="applyReturnPreset(this)">Equity 15%</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="planner-output-cards">
+          <div class="calc-out-card">
+            <span class="calc-out-label">Total Invested</span>
+            <strong class="calc-out-val font-mono" id="inv-out-invested">{{ format_money(10000) }}</strong>
+          </div>
+          <div class="calc-out-card calc-out-profit">
+            <span class="calc-out-label">Estimated Profit</span>
+            <strong class="calc-out-val font-mono text-green" id="inv-out-profit">+{{ format_money(1200) }}</strong>
+          </div>
+          <div class="calc-out-card calc-out-total">
+            <span class="calc-out-label">Total Final Value</span>
+            <strong class="calc-out-val font-mono text-blue" id="inv-out-total">{{ format_money(11200) }}</strong>
+          </div>
+        </div>
+
+        <div class="planner-chart-and-cta">
+          <div class="planner-donut-wrap">
+            <canvas id="invCalcDonutChart" data-currency="{{ currency_symbol }}"></canvas>
+          </div>
+          <div class="planner-donut-meta">
+            <div class="planner-legend-item">
+              <span class="legend-swatch-dot swatch-invested"></span>
+              <span>Amount Invested</span>
+              <strong class="font-mono" id="inv-legend-invested">{{ format_money(10000) }}</strong>
+            </div>
+            <div class="planner-legend-item">
+              <span class="legend-swatch-dot swatch-profit"></span>
+              <span>Profit Earned</span>
+              <strong class="font-mono text-green" id="inv-legend-profit">+{{ format_money(1200) }}</strong>
+            </div>
+            <button type="button" class="btn-primary btn-auto-width" id="btn-save-planned-inv" onclick="savePlannedInvestment()" style="margin-top: 10px;">
+              + Save as Real Investment
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="planner-right-stack">
+        <div class="planner-card goal-linker-card">
+          <div class="chart-header">
+            <div>
+              <h3 class="chart-title">How This Helps Your Goal</h3>
+              <p class="chart-subtitle">Link your calculated return to a real savings goal</p>
+            </div>
+          </div>
+
+          {% if goal_linker_options %}
+            <div class="form-group">
+              <label for="inv-goal-select" class="form-label">Select One of Your Active Goals</label>
+              <select id="inv-goal-select" class="form-control" onchange="updateGoalLinker()">
+                {% for g in goal_linker_options %}
+                  <option value="{{ g.id }}" data-name="{{ g.name }}" data-remaining="{{ g.remaining }}" data-target="{{ g.target }}" data-saved="{{ g.saved }}">
+                    {{ g.name }} — {{ format_money(g.remaining) }} remaining
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="goal-impact-box" id="inv-goal-impact-box">
+              <p class="goal-impact-text" id="inv-goal-impact-text"></p>
+              <div class="goal-progress-bar" style="margin-top: 10px;">
+                <div class="goal-progress-fill fill-green" id="inv-goal-impact-bar" style="width: 0%;"></div>
+              </div>
+              <div class="goal-impact-metrics">
+                <span>Remaining Before: <strong class="font-mono" id="inv-goal-rem-before">-</strong></span>
+                <span>Remaining After: <strong class="font-mono text-green" id="inv-goal-rem-after">-</strong></span>
+              </div>
+            </div>
+          {% else %}
+            <div class="empty-state-box">
+              <div class="empty-state-title">No active goals yet</div>
+              <p class="empty-state-desc">Create a goal (like a Laptop or Vacation) on the Goals page to see how investments accelerate it.</p>
+              <a href="{{ url_for('goals') }}" class="btn-primary btn-auto-width" style="text-decoration:none;">Plan a Goal &rarr;</a>
+            </div>
+          {% endif %}
+        </div>
+
+        <div class="planner-card roadmap-card">
+          <div class="chart-header">
+            <div>
+              <h3 class="chart-title">Your Step-by-Step Investment Plan</h3>
+              <p class="chart-subtitle">Built automatically from your {{ beginner_roadmap.month_label }} surplus, cash safety &amp; portfolio mix</p>
+            </div>
+          </div>
+
+          <div class="roadmap-steps-list">
+            <div class="roadmap-step-box">
+              <div class="roadmap-step-head">
+                <span class="roadmap-step-num">Step 1</span>
+                <strong>Safety Check (3-Month Emergency Cushion)</strong>
+                <span class="status-pill {% if beginner_roadmap.safety_ok %}pill-completed{% else %}pill-at-risk{% endif %}">
+                  {% if beginner_roadmap.safety_ok %}Covered{% else %}Build Cushion{% endif %}
+                </span>
+              </div>
+              <p class="roadmap-step-desc">
+                Liquid Bank/Cash: <strong class="font-mono">{{ format_money(beginner_roadmap.liquid_cash) }}</strong>
+                vs. 3-month expense target: <strong class="font-mono">{{ format_money(beginner_roadmap.three_month_target) }}</strong>
+                ({{ beginner_roadmap.months_covered }} mos covered).
+                {% if not beginner_roadmap.safety_ok and beginner_roadmap.safety_gap > 0 %}
+                  Set aside <strong class="font-mono">{{ format_money(beginner_roadmap.safety_gap) }}</strong> more in safe liquid cash alongside investing.
+                {% endif %}
+              </p>
+              <div class="goal-progress-bar">
+                <div class="goal-progress-fill {% if beginner_roadmap.safety_ok %}fill-green{% else %}fill-warning{% endif %}" data-width="{{ beginner_roadmap.safety_pct }}"></div>
+              </div>
+            </div>
+
+            <div class="roadmap-step-box">
+              <div class="roadmap-step-head">
+                <span class="roadmap-step-num">Step 2</span>
+                <strong>Recommended Monthly Investment</strong>
+                <strong class="font-mono text-blue">{{ format_money(beginner_roadmap.recommended_monthly) }}/mo</strong>
+              </div>
+              <p class="roadmap-step-desc">
+                {% if beginner_roadmap.recommended_monthly > 0 %}
+                  Based on your <strong class="font-mono">{{ format_money(beginner_roadmap.monthly_surplus) }}</strong> monthly savings, investing <strong class="font-mono">{{ format_money(beginner_roadmap.recommended_monthly) }}/month</strong> grows wealth steadily while keeping cash flexible.
+                {% else %}
+                  Focus on turning monthly cashflow positive first on <a href="{{ url_for('compare') }}">Compare &amp; Save</a>, then start a monthly SIP.
+                {% endif %}
+              </p>
+            </div>
+
+            <div class="roadmap-step-box">
+              <div class="roadmap-step-head">
+                <span class="roadmap-step-num">Step 3</span>
+                <strong>Suggested Asset Split</strong>
+                {% if beginner_roadmap.underweight_types %}
+                  <span class="kpi-badge badge-info">Focus: {{ beginner_roadmap.underweight_types|join(', ') }}</span>
+                {% endif %}
+              </div>
+              <div class="roadmap-split-list">
+                {% for s in beginner_roadmap.suggested_split %}
+                  <div class="roadmap-split-row {% if s.is_underweight %}split-priority{% endif %}">
+                    <div class="split-row-left">
+                      <div class="split-name-line">
+                        <strong>{{ s.bucket }}</strong>
+                        <span class="split-rate-tag">{{ s.expected_rate }}</span>
+                        {% if s.is_underweight %}
+                          <span class="status-pill pill-on-track">Underweight</span>
+                        {% endif %}
+                      </div>
+                      <span class="split-reason">{{ s.reason }}</span>
+                    </div>
+                    <div class="split-row-right font-mono">
+                      <strong>{{ format_money(s.amount) }}/mo</strong>
+                      <span class="text-xs text-muted">{{ s.pct }}%</span>
+                    </div>
+                  </div>
+                {% endfor %}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div id="modal-add-investment" class="modal-backdrop">
@@ -706,6 +929,214 @@
     if (history.pushState) {
       var newurl = window.location.protocol + "//" + window.location.host + window.location.pathname + '?tab=' + tabName;
       window.history.pushState({path: newurl}, '', newurl);
+    }
+    if (tabName === 'planner') {
+      recalcInvPlanner();
+      if (invCalcChartInstance) {
+        setTimeout(function() { invCalcChartInstance.resize(); }, 40);
+      }
+    }
+  }
+
+  var invCalcMode = 'lumpsum';
+  var invCalcPresetAssetType = 'Mutual Fund';
+  var invCalcLastResult = { invested: 10000, profit: 1200, total: 11200, amount: 10000, months: 12, rate: 12 };
+  var invCalcChartInstance = null;
+
+  function setInvCalcMode(mode, btn) {
+    invCalcMode = mode;
+    document.querySelectorAll('.calc-mode-btn').forEach(function(b) {
+      b.classList.remove('active');
+    });
+    if (btn) btn.classList.add('active');
+    var amtLabel = document.getElementById('inv-calc-amount-label');
+    if (amtLabel) {
+      var sym = getAppCurrencySymbol();
+      amtLabel.textContent = mode === 'sip'
+        ? ('Monthly SIP Amount (' + sym + ')')
+        : ('One-Time Investment Amount (' + sym + ')');
+    }
+    recalcInvPlanner();
+  }
+
+  function syncInvMonths(source) {
+    var rangeEl = document.getElementById('inv-calc-months-range');
+    var numEl = document.getElementById('inv-calc-months');
+    if (!rangeEl || !numEl) return;
+    if (source === 'range') {
+      numEl.value = rangeEl.value;
+    } else {
+      var v = Math.max(1, Math.min(240, Number.parseInt(numEl.value, 10) || 1));
+      rangeEl.value = v;
+    }
+    recalcInvPlanner();
+  }
+
+  function applyReturnPreset(btn) {
+    document.querySelectorAll('.preset-chips-row .preset-chip').forEach(function(c) {
+      c.classList.remove('active');
+    });
+    btn.classList.add('active');
+    var rateEl = document.getElementById('inv-calc-rate');
+    if (rateEl && btn.dataset.rate) {
+      rateEl.value = btn.dataset.rate;
+    }
+    if (btn.dataset.assetType) {
+      invCalcPresetAssetType = btn.dataset.assetType;
+    }
+    recalcInvPlanner();
+  }
+
+  function recalcInvPlanner() {
+    var amtEl = document.getElementById('inv-calc-amount');
+    var moEl = document.getElementById('inv-calc-months');
+    var rateEl = document.getElementById('inv-calc-rate');
+    if (!amtEl || !moEl || !rateEl) return;
+
+    var amount = Math.max(0, Number.parseFloat(amtEl.value) || 0);
+    var months = Math.max(1, Math.min(240, Number.parseInt(moEl.value, 10) || 1));
+    var rate = Math.max(0, Math.min(100, Number.parseFloat(rateEl.value) || 0));
+
+    var durTag = document.getElementById('inv-calc-duration-tag');
+    if (durTag) {
+      var yrs = (months / 12).toFixed(1);
+      durTag.textContent = months + (months === 1 ? ' month' : ' months') + ' (' + yrs + ' yr)';
+    }
+
+    var totalInvested = 0;
+    var finalValue = 0;
+    if (invCalcMode === 'sip') {
+      totalInvested = amount * months;
+      var monthlyRate = (rate / 100) / 12;
+      if (monthlyRate > 0) {
+        finalValue = amount * ((Math.pow(1 + monthlyRate, months) - 1) / monthlyRate) * (1 + monthlyRate);
+      } else {
+        finalValue = totalInvested;
+      }
+    } else {
+      totalInvested = amount;
+      finalValue = amount * Math.pow(1 + (rate / 100), months / 12);
+    }
+
+    totalInvested = Math.round(totalInvested * 100) / 100;
+    finalValue = Math.round(finalValue * 100) / 100;
+    var profit = Math.round((finalValue - totalInvested) * 100) / 100;
+
+    invCalcLastResult = {
+      invested: totalInvested,
+      profit: profit,
+      total: finalValue,
+      amount: amount,
+      months: months,
+      rate: rate
+    };
+
+    var outInv = document.getElementById('inv-out-invested');
+    var outProf = document.getElementById('inv-out-profit');
+    var outTot = document.getElementById('inv-out-total');
+    var legInv = document.getElementById('inv-legend-invested');
+    var legProf = document.getElementById('inv-legend-profit');
+
+    if (outInv) outInv.textContent = formatClientMoney(totalInvested);
+    if (outProf) outProf.textContent = '+' + formatClientMoney(profit);
+    if (outTot) outTot.textContent = formatClientMoney(finalValue);
+    if (legInv) legInv.textContent = formatClientMoney(totalInvested);
+    if (legProf) legProf.textContent = '+' + formatClientMoney(profit);
+
+    updateInvCalcChart(totalInvested, Math.max(0, profit));
+    updateGoalLinker();
+  }
+
+  function updateInvCalcChart(investedVal, profitVal) {
+    var canvas = document.getElementById('invCalcDonutChart');
+    if (!canvas || typeof Chart === 'undefined') return;
+    var isDark = document.documentElement.dataset.theme === 'dark';
+    var curr = canvas.dataset.currency || getAppCurrencySymbol();
+
+    if (!invCalcChartInstance) {
+      invCalcChartInstance = new Chart(canvas, {
+        type: 'doughnut',
+        data: {
+          labels: ['Amount Invested', 'Profit Earned'],
+          datasets: [{
+            data: [investedVal, profitVal],
+            backgroundColor: ['#2563eb', '#10b981'],
+            borderWidth: 2,
+            borderColor: isDark ? '#111827' : '#ffffff'
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '68%',
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: function(ctx) {
+                  return ' ' + ctx.label + ': ' + curr + Number(ctx.parsed || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+                }
+              }
+            }
+          }
+        }
+      });
+    } else {
+      invCalcChartInstance.data.datasets[0].data = [investedVal, profitVal];
+      invCalcChartInstance.update('none');
+    }
+  }
+
+  function escapeGoalHtml(str) {
+    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function updateGoalLinker() {
+    var sel = document.getElementById('inv-goal-select');
+    var textEl = document.getElementById('inv-goal-impact-text');
+    var barEl = document.getElementById('inv-goal-impact-bar');
+    var remBeforeEl = document.getElementById('inv-goal-rem-before');
+    var remAfterEl = document.getElementById('inv-goal-rem-after');
+    if (!sel || !textEl) return;
+
+    var opt = sel.options[sel.selectedIndex];
+    if (!opt) return;
+    var safeName = escapeGoalHtml(opt.dataset.name || 'your goal');
+    var remaining = Number.parseFloat(opt.dataset.remaining || '0') || 0;
+    var projVal = invCalcLastResult.total || 0;
+    var newRemaining = Math.max(0, Math.round((remaining - projVal) * 100) / 100);
+    var coveragePct = remaining > 0 ? Math.min(100, Math.round((projVal / remaining) * 1000) / 10) : 100;
+
+    if (remBeforeEl) remBeforeEl.textContent = formatClientMoney(remaining);
+    if (remAfterEl) remAfterEl.textContent = formatClientMoney(newRemaining);
+    if (barEl) barEl.style.width = coveragePct + '%';
+
+    if (projVal >= remaining && remaining > 0) {
+      var surplus = Math.round((projVal - remaining) * 100) / 100;
+      textEl.innerHTML = 'Your <strong>' + formatClientMoney(projVal) + '</strong> return covers <strong>100%</strong> of your <strong>' + safeName + '</strong> goal, leaving an extra <strong>' + formatClientMoney(surplus) + '</strong> to spare!';
+    } else {
+      textEl.innerHTML = 'Your <strong>' + formatClientMoney(projVal) + '</strong> return covers <strong>' + coveragePct + '%</strong> of your <strong>' + safeName + '</strong> goal, cutting your remaining target from ' + formatClientMoney(remaining) + ' down to <strong>' + formatClientMoney(newRemaining) + '</strong>!';
+    }
+  }
+
+  function savePlannedInvestment() {
+    openAddInvestmentModal();
+    var r = invCalcLastResult;
+    var nameEl = document.getElementById('add-inv-name');
+    var typeEl = document.getElementById('add-inv-type');
+    var qtyEl = document.getElementById('add-inv-qty');
+    var buyEl = document.getElementById('add-inv-buy');
+    var currEl = document.getElementById('add-inv-curr');
+    var notesEl = document.getElementById('add-inv-notes');
+
+    var modeLabel = invCalcMode === 'sip' ? 'Monthly SIP' : 'Lumpsum';
+    if (typeEl) typeEl.value = invCalcPresetAssetType || 'Mutual Fund';
+    if (nameEl) nameEl.value = 'Planned ' + (invCalcPresetAssetType || 'Mutual Fund') + ' (' + modeLabel + ')';
+    if (qtyEl) qtyEl.value = invCalcMode === 'sip' ? String(r.months) : '1';
+    if (buyEl) buyEl.value = String(r.amount > 0 ? r.amount : 10000);
+    if (currEl) currEl.value = String(r.amount > 0 ? r.amount : 10000);
+    if (notesEl) {
+      notesEl.value = modeLabel + ' plan: ' + r.months + ' mos at ' + r.rate + '% p.a. (Est. final value ' + formatClientMoney(r.total) + ')';
     }
   }
 
@@ -913,6 +1344,8 @@
         }
       });
     }
+
+    recalcInvPlanner();
   });
 </script>
 {% endblock %}
