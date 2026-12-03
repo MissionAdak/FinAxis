@@ -42,6 +42,10 @@
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
         <span>Compare &amp; Save</span>
       </a>
+      <a href="{{ url_for('insights') }}" class="nav-item {% if active_page == 'insights' %}active{% endif %}">
+        <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>
+        <span>Smart Insights</span>
+      </a>
 
       <div class="sidebar-section-label">GROW WEALTH</div>
       <a href="{{ url_for('investments') }}" class="nav-item {% if active_page == 'investments' %}active{% endif %}">
@@ -163,63 +167,51 @@
         </form>
 
         <div class="notification-wrap">
-          <button type="button" class="header-icon-btn notification-btn" onclick="toggleNotificationDropdown()" title="Alerts and Updates">
-            <span class="sr-only">Alerts and Updates</span>
+          <button type="button" class="header-icon-btn notification-btn" onclick="toggleNotificationDropdown()" title="Alerts and Notifications">
+            <span class="sr-only">Alerts and Notifications</span>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-            {% if total_notif_count and total_notif_count > 0 %}
-              <span class="notification-badge notification-badge-pulse">{{ total_notif_count }}</span>
-            {% elif budget_alerts|length > 0 %}
-              <span class="notification-badge notification-badge-pulse">{{ budget_alerts|length }}</span>
+            {% if unread_notif_count and unread_notif_count > 0 %}
+              <span class="notification-badge notification-badge-pulse">{{ unread_notif_count }}</span>
             {% endif %}
           </button>
 
           <div id="notification-dropdown" class="notification-dropdown">
             <div class="notif-dropdown-header">
-              <span>Alerts &amp; Updates</span>
-              <span class="notif-count-tag">{{ total_notif_count or budget_alerts|length }} Active</span>
+              <div class="notif-header-left">
+                <span>Alerts &amp; Updates</span>
+                <span class="notif-count-tag">{{ unread_notif_count or 0 }} Unread</span>
+              </div>
+              {% if unread_notif_count and unread_notif_count > 0 %}
+                <form method="POST" action="{{ url_for('mark_all_notifications_read') }}" style="display:inline;" data-no-disable="1">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <input type="hidden" name="next" value="{{ request.path }}" />
+                  <button type="submit" class="notif-mark-all-btn">Mark all read</button>
+                </form>
+              {% endif %}
             </div>
             <div class="notif-list">
-              {% for alert in budget_alerts %}
-                <div class="notif-item {% if alert.is_over %}notif-item-danger{% else %}notif-item-warning{% endif %}">
+              {% for n in navbar_notifications %}
+                <a href="{{ n.action_url or url_for('notifications') }}" class="notif-item notif-item-{{ n.severity }} notif-item-link">
                   <div class="notif-title-row">
-                    <strong>Budget: {{ alert.category }}</strong>
-                    <span class="notif-pill {% if alert.is_over %}pill-danger{% else %}pill-warning{% endif %}">{{ alert.pct }}%</span>
+                    <span class="notif-mini-title">
+                      <span class="notif-sev-dot sev-{{ n.severity }}" aria-hidden="true"></span>
+                      <strong>{{ n.title }}</strong>
+                    </span>
+                    <span class="notif-pill {% if n.severity == 'danger' %}pill-danger{% elif n.severity == 'warning' %}pill-warning{% elif n.severity == 'success' %}pill-completed{% else %}pill-info{% endif %}">
+                      {{ n.category|capitalize }}
+                    </span>
                   </div>
-                  <div class="notif-desc">
-                    {% if alert.is_over %}
-                      You went over your budget ({{ format_money(alert.spent) }} spent of {{ format_money(alert.allocated) }}).
-                    {% else %}
-                      You used {{ alert.pct }}% of your budget (alert set at {{ alert.thresh }}%).
-                    {% endif %}
-                  </div>
-                </div>
-              {% endfor %}
-
-              {% for alert in investment_alerts %}
-                <div class="notif-item {% if alert.is_gain %}notif-item-success{% else %}notif-item-danger{% endif %}">
-                  <div class="notif-title-row">
-                    <strong>{{ alert.title }}</strong>
-                    <span class="notif-pill {% if alert.is_gain %}pill-completed{% else %}pill-danger{% endif %}">Investment</span>
-                  </div>
-                  <div class="notif-desc">{{ alert.desc }}</div>
-                </div>
-              {% endfor %}
-
-              {% for alert in goal_alerts %}
-                <div class="notif-item {% if alert.is_risk %}notif-item-warning{% else %}notif-item-success{% endif %}">
-                  <div class="notif-title-row">
-                    <strong>{{ alert.title }}</strong>
-                    <span class="notif-pill {% if alert.is_risk %}pill-warning{% else %}pill-completed{% endif %}">Goal</span>
-                  </div>
-                  <div class="notif-desc">{{ alert.desc }}</div>
-                </div>
-              {% endfor %}
-
-              {% if (not budget_alerts) and (not investment_alerts) and (not goal_alerts) %}
+                  <div class="notif-desc">{{ n.message }}</div>
+                  <div class="notif-time-meta font-mono">{{ n.created_at.strftime('%b %d • %H:%M') if n.created_at else '' }}</div>
+                </a>
+              {% else %}
                 <div class="notif-empty">
-                  All clear! Your budgets, goals, and investments look good.
+                  All clear! You have no unread notifications right now.
                 </div>
-              {% endif %}
+              {% endfor %}
+            </div>
+            <div class="notif-dropdown-footer">
+              <a href="{{ url_for('notifications') }}" class="btn-text-link">View All Notifications &rarr;</a>
             </div>
           </div>
         </div>

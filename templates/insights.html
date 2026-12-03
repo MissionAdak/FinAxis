@@ -1,0 +1,426 @@
+{% extends "base_app.html" %}
+
+{% block title %}Smart Insights — FinAxis{% endblock %}
+
+{% block content %}
+<div class="page-container insights-hub-page">
+  <div class="page-header-row">
+    <div>
+      <h2 class="page-title">Smart Insights &amp; Spending Intelligence</h2>
+      <p class="page-subtitle">Automatic spending pattern detection, recurring bill tracking, and personalized budget suggestions from your real transactions.</p>
+    </div>
+    <div class="page-actions">
+      <a href="{{ url_for('budgets') }}" class="btn-secondary">View All Budgets</a>
+      <a href="{{ url_for('health') }}" class="btn-primary">View Health Score &rarr;</a>
+    </div>
+  </div>
+
+  <!-- Section 1: Spending Patterns Overview -->
+  <div class="kpi-grid insights-summary-grid">
+    <div class="kpi-card">
+      <div class="kpi-header">
+        <span class="kpi-title">
+          Peak Spending Day
+          <button type="button" class="help-tip" data-tip="The day of the week where your total expenses over the last 6 months are highest." aria-label="About peak spending day">?</button>
+        </span>
+        <div class="kpi-icon-wrap icon-blue">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        </div>
+      </div>
+      <div class="kpi-value">{{ patterns.peak_day }}</div>
+      <div class="kpi-footer">
+        <span class="kpi-meta font-mono">{{ format_money(patterns.peak_day_amount) }} spent across last 6 mos</span>
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-header">
+        <span class="kpi-title">Weekend vs. Weekday</span>
+        <div class="kpi-icon-wrap icon-purple">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        </div>
+      </div>
+      <div class="kpi-value font-mono">{{ patterns.weekend_share_pct }}% / {{ patterns.weekday_share_pct }}%</div>
+      <div class="kpi-footer">
+        <span class="kpi-meta">Weekend share vs. Mon–Fri share</span>
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-header">
+        <span class="kpi-title">
+          Est. Recurring Bills / Mo
+          <button type="button" class="help-tip" data-tip="Expenses with the same title or similar amount repeating across 2 or more months." aria-label="About recurring bills">?</button>
+        </span>
+        <div class="kpi-icon-wrap icon-green">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+        </div>
+      </div>
+      <div class="kpi-value font-mono">{{ format_money(patterns.monthly_recurring_total) }}</div>
+      <div class="kpi-footer">
+        <span class="kpi-meta">{{ patterns.recurring_items|length }} recurring {{ 'expense' if patterns.recurring_items|length == 1 else 'expenses' }} detected</span>
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-header">
+        <span class="kpi-title">
+          Anomalies Detected
+          <button type="button" class="help-tip" data-tip="Categories exceeding their 3-month average by 25%+ or single expenses at least 2x your typical spend." aria-label="About anomalies">?</button>
+        </span>
+        <div class="kpi-icon-wrap {% if patterns.anomalies %}icon-red{% else %}icon-green{% endif %}">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </div>
+      </div>
+      <div class="kpi-value font-mono {% if patterns.anomalies %}text-danger{% else %}text-green{% endif %}">{{ patterns.anomalies|length }}</div>
+      <div class="kpi-footer">
+        <span class="kpi-meta">Active month: {{ patterns.active_month_label }}</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="charts-grid-two">
+    <div class="chart-card">
+      <div class="chart-header">
+        <div>
+          <h3 class="chart-title">Day-of-Week Spending Pattern</h3>
+          <p class="chart-subtitle">Total expenses by weekday (Mon–Fri) vs. weekend (Sat–Sun) over the last 6 months</p>
+        </div>
+        <span class="kpi-badge badge-info">Peak: {{ patterns.peak_day }}</span>
+      </div>
+      <div class="line-chart-container" style="height: 250px;">
+        <canvas
+          id="dowSpendingChart"
+          data-labels="{{ patterns.dow_labels|tojson|forceescape }}"
+          data-values="{{ patterns.dow_totals|tojson|forceescape }}"
+          data-currency="{{ currency_symbol }}"
+        ></canvas>
+      </div>
+      <div class="insights-mini-footer">
+        <span>Weekday Avg Txn: <strong class="font-mono">{{ format_money(patterns.weekday_avg_txn) }}</strong></span>
+        <span>&bull;</span>
+        <span>Weekend Avg Txn: <strong class="font-mono">{{ format_money(patterns.weekend_avg_txn) }}</strong></span>
+      </div>
+    </div>
+
+    <div class="chart-card">
+      <div class="chart-header">
+        <div>
+          <h3 class="chart-title">
+            50 / 30 / 20 Money Split
+            <button type="button" class="help-tip" data-tip="A popular beginner guideline: aim for ~50% on Essential Needs, ~30% on Lifestyle Wants, and at least 20% on Savings & Investments." aria-label="What is the 50/30/20 rule">?</button>
+          </h3>
+          <p class="chart-subtitle">Your actual monthly split vs. the ideal 50% Needs / 30% Wants / 20% Savings target</p>
+        </div>
+        <span class="kpi-badge badge-success font-mono">Avg Income: {{ format_money(benchmark.avg_monthly_income) }}/mo</span>
+      </div>
+      <div class="line-chart-container" style="height: 225px;">
+        <canvas
+          id="needsWantsChart"
+          data-actual="{{ benchmark.actual_split|tojson|forceescape }}"
+          data-target="{{ benchmark.target_split|tojson|forceescape }}"
+        ></canvas>
+      </div>
+      <div class="benchmark-coaching-box">
+        <span class="benchmark-coach-badge">Coach Tip</span>
+        <span>{{ benchmark.coaching }}</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Anomalies & Recurring Expenses -->
+  <div class="charts-grid-two">
+    <div class="table-card">
+      <div class="table-card-header">
+        <div>
+          <h3 class="table-card-title">Unusual Spending Spikes (Anomalies)</h3>
+          <p class="chart-subtitle">Compared against your 3-month rolling average for {{ patterns.active_month_label }}</p>
+        </div>
+        <span class="status-pill {% if patterns.anomalies %}pill-at-risk{% else %}pill-completed{% endif %}">
+          {% if patterns.anomalies %}{{ patterns.anomalies|length }} Flagged{% else %}All Normal{% endif %}
+        </span>
+      </div>
+
+      {% if patterns.anomalies %}
+        <div class="anomaly-list">
+          {% for an in patterns.anomalies %}
+            <div class="anomaly-item-card">
+              <div class="anomaly-item-top">
+                <div class="anomaly-title-group">
+                  <span class="tag-category">{{ an.category }}</span>
+                  <strong>{{ an.title }}</strong>
+                </div>
+                <span class="kpi-badge badge-danger font-mono">+{{ an.excess_pct }}% (+{{ format_money(an.excess_amount) }})</span>
+              </div>
+              <p class="anomaly-desc">{{ an.detail }}</p>
+            </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="empty-state-box">
+          <div class="empty-state-title">No unusual spending spikes detected</div>
+          <p class="empty-state-desc">Your spending in {{ patterns.active_month_label }} stayed cleanly within 25% of your 3-month baseline across every category.</p>
+        </div>
+      {% endif %}
+    </div>
+
+    <div class="table-card">
+      <div class="table-card-header">
+        <div>
+          <h3 class="table-card-title">Detected Recurring &amp; Fixed Expenses</h3>
+          <p class="chart-subtitle">Bills &amp; subscriptions repeating across 2+ distinct months</p>
+        </div>
+        <span class="kpi-badge badge-info font-mono">{{ format_money(patterns.monthly_recurring_total) }}/mo</span>
+      </div>
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Expense</th>
+              <th>Category</th>
+              <th class="text-center">Months</th>
+              <th class="text-right">Monthly Avg</th>
+              <th class="text-right">Est. Yearly</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in patterns.recurring_items %}
+              <tr>
+                <td><strong>{{ r.title }}</strong></td>
+                <td><span class="tag-category">{{ r.category }}</span></td>
+                <td class="text-center font-mono">{{ r.months_seen }}</td>
+                <td class="text-right font-mono font-bold">{{ format_money(r.avg_amount) }}</td>
+                <td class="text-right font-mono text-muted">{{ format_money(r.estimated_annual_cost) }}/yr</td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="5" class="empty-table-state">No recurring bills detected yet. Keep logging expenses across months to auto-detect subscriptions.</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section 2: Personalized Budget Recommendations -->
+  <section class="insights-section-card">
+    <div class="table-card-header">
+      <div>
+        <h3 class="table-card-title">
+          Personalized Budget Recommendations
+          <button type="button" class="help-tip" data-tip="Click Apply Budget on any suggestion to create or update that monthly budget immediately with live spending synced." aria-label="About budget recommendations">?</button>
+        </h3>
+        <p class="chart-subtitle">Smart monthly caps suggested from your 3-month spending history — apply any suggestion in one click</p>
+      </div>
+      <span class="table-card-badge">{{ recommendations|length }} {{ 'Suggestion' if recommendations|length == 1 else 'Suggestions' }}</span>
+    </div>
+
+    {% if recommendations %}
+      <div class="budget-recs-grid">
+        {% for rec in recommendations %}
+          <div class="budget-rec-card">
+            <div class="rec-card-top">
+              <strong>{{ rec.category }}</strong>
+              <span class="status-pill {{ rec.badge_class }}">{{ rec.badge }}</span>
+            </div>
+
+            <div class="rec-metrics-row">
+              <div class="rec-metric-item">
+                <span class="rec-metric-label">Current Limit</span>
+                <strong class="font-mono">
+                  {% if rec.current_limit is not none %}
+                    {{ format_money(rec.current_limit) }}
+                  {% else %}
+                    <span class="text-muted">No Budget Yet</span>
+                  {% endif %}
+                </strong>
+              </div>
+              <div class="rec-metric-item">
+                <span class="rec-metric-label">3-Mo Avg Spend</span>
+                <strong class="font-mono">{{ format_money(rec.avg_spend) }}</strong>
+              </div>
+              <div class="rec-metric-item">
+                <span class="rec-metric-label">Suggested Limit</span>
+                <strong class="font-mono text-blue">{{ format_money(rec.suggested_limit) }}</strong>
+              </div>
+            </div>
+
+            <p class="rec-reason-text">{{ rec.reason }}</p>
+
+            <form method="POST" action="{{ url_for('apply_recommended_budget') }}" class="rec-apply-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <input type="hidden" name="name" value="{{ rec.category }}" />
+              <input type="hidden" name="allocated" value="{{ rec.suggested_limit }}" />
+              <input type="hidden" name="period" value="Monthly" />
+              <input type="hidden" name="alert_threshold" value="80" />
+              <button type="submit" class="btn-sm btn-primary">Apply Budget ({{ format_money(rec.suggested_limit) }}/mo)</button>
+            </form>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state-box">
+        <div class="empty-state-title">Your budgets are already well-tuned!</div>
+        <p class="empty-state-desc">Every active spending category has a realistic monthly budget that matches your actual habits. You can review or edit limits anytime on the Budgets page.</p>
+        <a href="{{ url_for('budgets') }}" class="btn-secondary btn-auto-width" style="text-decoration:none;">Manage Budgets &rarr;</a>
+      </div>
+    {% endif %}
+  </section>
+
+  <!-- Section 3: Payment Mode Insights -->
+  <section class="insights-section-card">
+    <div class="table-card-header">
+      <div>
+        <h3 class="table-card-title">Payment Mode Insights</h3>
+        <p class="chart-subtitle">Which payment methods drive your spending across the last 6 months</p>
+      </div>
+      <span class="table-card-badge">{{ patterns.payment_modes|length }} Methods Used</span>
+    </div>
+
+    {% if patterns.payment_modes %}
+      <div class="payment-mode-bars">
+        {% for pm in patterns.payment_modes %}
+          <div class="pm-bar-row">
+            <div class="pm-bar-meta">
+              <div class="pm-bar-left">
+                <strong>{{ pm.mode }}</strong>
+                <span class="text-xs text-muted">{{ pm.count }} {{ 'transaction' if pm.count == 1 else 'transactions' }}</span>
+              </div>
+              <div class="pm-bar-right font-mono">
+                <strong>{{ format_money(pm.amount) }}</strong>
+                <span class="pm-pct-pill">{{ pm.pct }}%</span>
+              </div>
+            </div>
+            <div class="pm-bar-track">
+              <div class="pm-bar-fill" data-width="{{ pm.pct }}"></div>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state-box">
+        <div class="empty-state-title">No expense payment data yet</div>
+        <p class="empty-state-desc">Log expenses with UPI, Credit Card, Bank Transfer, or Cash to see how you pay most often.</p>
+      </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener('DOMContentLoaded', function() {
+    var isDark = document.documentElement.dataset.theme === 'dark';
+    var gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+    var textColor = isDark ? '#94a3b8' : '#64748b';
+
+    var dowCtx = document.getElementById('dowSpendingChart');
+    if (dowCtx && typeof Chart !== 'undefined') {
+      var dowLabels = JSON.parse(dowCtx.dataset.labels || '[]');
+      var dowValues = JSON.parse(dowCtx.dataset.values || '[]');
+      var dowCurr = dowCtx.dataset.currency || '';
+      var dowColors = dowLabels.map(function(lbl, idx) {
+        return idx >= 5 ? '#f97316' : '#2563eb';
+      });
+
+      new Chart(dowCtx, {
+        type: 'bar',
+        data: {
+          labels: dowLabels,
+          datasets: [{
+            label: 'Total Spent',
+            data: dowValues,
+            backgroundColor: dowColors,
+            borderRadius: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: function(ctx) {
+                  return ' ' + dowCurr + Number(ctx.parsed.y || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              grid: { display: false },
+              ticks: { color: textColor }
+            },
+            y: {
+              grid: { color: gridColor },
+              ticks: {
+                color: textColor,
+                callback: function(v) { return dowCurr + Number(v).toLocaleString(); }
+              }
+            }
+          }
+        }
+      });
+    }
+
+    var nwCtx = document.getElementById('needsWantsChart');
+    if (nwCtx && typeof Chart !== 'undefined') {
+      var actualData = JSON.parse(nwCtx.dataset.actual || '[0,0,0]');
+      var targetData = JSON.parse(nwCtx.dataset.target || '[50,30,20]');
+
+      new Chart(nwCtx, {
+        type: 'bar',
+        data: {
+          labels: ['Needs (Essential)', 'Wants (Lifestyle)', 'Savings & Goals'],
+          datasets: [
+            {
+              label: 'Your Actual Split (%)',
+              data: actualData,
+              backgroundColor: '#2563eb',
+              borderRadius: 6
+            },
+            {
+              label: '50 / 30 / 20 Target (%)',
+              data: targetData,
+              backgroundColor: isDark ? '#334155' : '#cbd5e1',
+              borderRadius: 6
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: {
+              labels: { color: textColor, boxWidth: 12 }
+            },
+            tooltip: {
+              callbacks: {
+                label: function(ctx) {
+                  return ' ' + ctx.dataset.label + ': ' + ctx.parsed.y + '%';
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              grid: { display: false },
+              ticks: { color: textColor }
+            },
+            y: {
+              max: 100,
+              grid: { color: gridColor },
+              ticks: {
+                color: textColor,
+                callback: function(v) { return v + '%'; }
+              }
+            }
+          }
+        }
+      });
+    }
+  });
+</script>
+{% endblock %}

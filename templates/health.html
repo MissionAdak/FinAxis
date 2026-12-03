@@ -7,13 +7,88 @@
   <div class="page-header-row">
     <div>
       <h2 class="page-title">Financial Health &amp; CIBIL Score</h2>
-      <p class="page-subtitle">A simple, transparent checkup of your saving habits, investment strength, and credit health.</p>
+      <p class="page-subtitle">A simple, transparent checkup of your overall money health, saving habits, investment strength, and credit score.</p>
     </div>
     <div class="page-actions">
-      <a href="{{ url_for('budgets') }}" class="btn-secondary">Manage Budgets</a>
+      <a href="{{ url_for('insights') }}" class="btn-secondary">Smart Insights</a>
       <a href="{{ url_for('investments', tab='planner') }}" class="btn-primary">Plan Investments</a>
     </div>
   </div>
+
+  <section class="health-card overall-health-hero" aria-label="Overall Financial Health Score">
+    <div class="overall-hero-top">
+      <div class="overall-score-summary">
+        <span class="easy-report-eyebrow">Unified 5-Pillar Checkup</span>
+        <div class="overall-score-headline">
+          <h3 class="overall-hero-title">
+            Overall Financial Health Score
+            <button type="button" class="help-tip" data-tip="Combines Savings Rate (30 pts), Budget Control (25 pts), Investment Readiness (20 pts), Goal Momentum (15 pts), and Credit & Stability (10 pts) into a single 0–100 score." aria-label="How Overall Financial Health Score is calculated">?</button>
+          </h3>
+        </div>
+        <div class="overall-score-readout">
+          <div class="overall-score-circle {{ health.overall.color_class }}">
+            <span class="overall-score-num font-mono">{{ health.overall.score }}</span>
+            <span class="overall-score-max">/100</span>
+          </div>
+          <div class="overall-grade-block">
+            <div class="overall-grade-row">
+              <span class="overall-grade-badge {{ health.overall.color_class }} font-mono">Grade {{ health.overall.grade }}</span>
+              <span class="score-band-pill {{ health.overall.color_class }}">{{ health.overall.status_label }}</span>
+            </div>
+            <p class="overall-grade-sub">Calculated live from your real FinAxis savings, budgets, investments, goals, and credit reserves.</p>
+          </div>
+        </div>
+
+        <div class="overall-pillars-mini-list">
+          {% for p in health.overall.pillars %}
+            <div class="pillar-mini-chip">
+              <span class="pillar-mini-name">{{ p.name }}</span>
+              <strong class="font-mono text-blue">{{ p.points }}/{{ p.max_points }}</strong>
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="overall-chart-col">
+        <div class="overall-chart-title-row">
+          <strong>5-Pillar Breakdown (% of Max Points)</strong>
+          <span class="text-xs text-muted">Weighted to 100 pts total</span>
+        </div>
+        <div class="overall-pillars-canvas-wrap">
+          <canvas
+            id="healthPillarsChart"
+            data-labels="{{ health.overall.pillar_labels|tojson|forceescape }}"
+            data-pcts="{{ health.overall.pillar_pcts|tojson|forceescape }}"
+            data-points="{{ health.overall.pillar_points|tojson|forceescape }}"
+            data-max="{{ health.overall.pillar_max|tojson|forceescape }}"
+          ></canvas>
+        </div>
+      </div>
+    </div>
+
+    <div class="overall-actions-box">
+      <div class="overall-actions-header">
+        <strong>Top Point-Impact Actions</strong>
+        <span class="text-xs text-muted">Highest-impact steps to raise your score next</span>
+      </div>
+      <div class="overall-actions-grid">
+        {% for act in health.overall.top_actions %}
+          <div class="impact-action-card">
+            <div class="impact-action-top">
+              {% if act.points_gain > 0 %}
+                <span class="kpi-badge badge-success font-mono">+{{ act.points_gain }} pts</span>
+              {% else %}
+                <span class="kpi-badge badge-info font-mono">Maxed</span>
+              {% endif %}
+              <a href="{{ act.action_url }}" class="btn-text-link">{{ act.action_label }} &rarr;</a>
+            </div>
+            <strong class="impact-action-title">{{ act.title }}</strong>
+            <p class="impact-action-desc">{{ act.detail }}</p>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
 
   <div class="health-cibil-grid">
     <div class="health-card cibil-gauge-card">
@@ -260,6 +335,65 @@
     var trackColor = isDark ? '#1f2937' : '#e2e8f0';
     var gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
     var textColor = isDark ? '#94a3b8' : '#64748b';
+
+    var pillarsEl = document.getElementById('healthPillarsChart');
+    if (pillarsEl && typeof Chart !== 'undefined') {
+      var pLabels = JSON.parse(pillarsEl.dataset.labels || '[]');
+      var pPcts = JSON.parse(pillarsEl.dataset.pcts || '[]');
+      var pPts = JSON.parse(pillarsEl.dataset.points || '[]');
+      var pMax = JSON.parse(pillarsEl.dataset.max || '[]');
+      var pColors = pPcts.map(function(v) {
+        if (v >= 80) return '#10b981';
+        if (v >= 60) return '#2563eb';
+        if (v >= 40) return '#f59e0b';
+        return '#ef4444';
+      });
+
+      new Chart(pillarsEl, {
+        type: 'bar',
+        data: {
+          labels: pLabels,
+          datasets: [{
+            label: 'Pillar Score (%)',
+            data: pPcts,
+            backgroundColor: pColors,
+            borderRadius: 6,
+            barThickness: 18
+          }]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: function(ctx) {
+                  var i = ctx.dataIndex;
+                  return ' ' + pPts[i] + ' / ' + pMax[i] + ' pts (' + pPcts[i] + '%)';
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              min: 0,
+              max: 100,
+              grid: { color: gridColor },
+              ticks: {
+                color: textColor,
+                callback: function(v) { return v + '%'; }
+              }
+            },
+            y: {
+              grid: { display: false },
+              ticks: { color: textColor }
+            }
+          }
+        }
+      });
+    }
 
     var gaugeEl = document.getElementById('cibilGaugeChart');
     if (gaugeEl && typeof Chart !== 'undefined') {

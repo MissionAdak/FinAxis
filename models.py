@@ -39,6 +39,10 @@ class User(UserMixin, BaseModel):
     currency              = db.Column(db.String(10), default='INR')
     theme                 = db.Column(db.String(10), default='light')
     cibil_override        = db.Column(db.Integer, nullable=True)
+    alert_budget_enabled     = db.Column(db.Boolean, default=True)
+    alert_anomaly_enabled    = db.Column(db.Boolean, default=True)
+    alert_goal_enabled       = db.Column(db.Boolean, default=True)
+    alert_investment_enabled = db.Column(db.Boolean, default=True)
     income_sources        = db.Column(db.String(255), nullable=True)
     financial_preferences = db.Column(db.String(255), nullable=True)
 
@@ -50,6 +54,7 @@ class User(UserMixin, BaseModel):
     investments           = db.relationship('Investment', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
     portfolio_history     = db.relationship('PortfolioHistory', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
     goals                 = db.relationship('Goal', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
+    notifications         = db.relationship('Notification', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
 
     @property
     def role_title(self):
@@ -367,3 +372,21 @@ class GoalTransaction(BaseModel):
 
     def __repr__(self):
         return f'<GoalTransaction Goal {self.goal_id}: {self.amount}>'
+
+
+class Notification(BaseModel):
+    __tablename__ = 'notifications'
+
+    id         = db.Column(db.Integer, primary_key=True)
+    user_id    = db.Column(db.Integer, db.ForeignKey(USERS_ID_FK), nullable=False)
+    dedup_key  = db.Column(db.String(120), nullable=True, index=True)
+    category   = db.Column(db.String(30), nullable=False, default='budget')
+    severity   = db.Column(db.String(20), nullable=False, default='info')
+    title      = db.Column(db.String(160), nullable=False)
+    message    = db.Column(db.String(350), nullable=False)
+    action_url = db.Column(db.String(120), nullable=True)
+    is_read    = db.Column(db.Boolean, default=False, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    def __repr__(self):
+        return f'<Notification {self.id} ({self.category}/{self.severity}): {self.title}>'

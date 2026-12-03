@@ -1,0 +1,117 @@
+{% extends "base_app.html" %}
+
+{% block title %}Notifications &amp; Alerts — FinAxis{% endblock %}
+
+{% block content %}
+<div class="page-container notifications-page">
+  <div class="page-header-row">
+    <div>
+      <h2 class="page-title">Notifications &amp; Alert Center</h2>
+      <p class="page-subtitle">Stay on top of budget limits, spending spikes, savings goals, and investment alerts in one place.</p>
+    </div>
+    <div class="page-actions">
+      <a href="{{ url_for('settings', tab='alerts') }}" class="btn-secondary">Alert Preferences</a>
+
+      <form method="POST" action="{{ url_for('mark_all_notifications_read') }}" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="btn-secondary" {% if counts.unread == 0 %}disabled{% endif %}>
+          &#10003; Mark All Read ({{ counts.unread }})
+        </button>
+      </form>
+
+      <form method="POST" action="{{ url_for('clear_read_notifications') }}" style="display:inline;" onsubmit="return confirm('Remove all read notifications?');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="btn-secondary" {% if counts.read == 0 %}disabled{% endif %}>
+          Clear Read ({{ counts.read }})
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <div class="notif-filter-bar" role="navigation" aria-label="Filter notifications">
+    <a href="{{ url_for('notifications', filter='all') }}" class="notif-filter-pill {% if active_filter == 'all' %}active{% endif %}">
+      All <span class="pill-count font-mono">{{ counts.all }}</span>
+    </a>
+    <a href="{{ url_for('notifications', filter='unread') }}" class="notif-filter-pill {% if active_filter == 'unread' %}active{% endif %}">
+      Unread <span class="pill-count font-mono">{{ counts.unread }}</span>
+    </a>
+    <a href="{{ url_for('notifications', filter='critical') }}" class="notif-filter-pill {% if active_filter == 'critical' %}active{% endif %}">
+      Critical / Warning <span class="pill-count font-mono">{{ counts.critical }}</span>
+    </a>
+    <a href="{{ url_for('notifications', filter='budget') }}" class="notif-filter-pill {% if active_filter == 'budget' %}active{% endif %}">
+      Budget <span class="pill-count font-mono">{{ counts.budget }}</span>
+    </a>
+    <a href="{{ url_for('notifications', filter='anomaly') }}" class="notif-filter-pill {% if active_filter == 'anomaly' %}active{% endif %}">
+      Spending Anomalies <span class="pill-count font-mono">{{ counts.anomaly }}</span>
+    </a>
+    <a href="{{ url_for('notifications', filter='goal') }}" class="notif-filter-pill {% if active_filter == 'goal' %}active{% endif %}">
+      Goals <span class="pill-count font-mono">{{ counts.goal }}</span>
+    </a>
+    <a href="{{ url_for('notifications', filter='investment') }}" class="notif-filter-pill {% if active_filter == 'investment' %}active{% endif %}">
+      Investments <span class="pill-count font-mono">{{ counts.investment }}</span>
+    </a>
+  </div>
+
+  <div class="notif-center-list">
+    {% for n in notifications %}
+      <article class="notif-center-card notif-sev-{{ n.severity }} {% if not n.is_read %}notif-unread{% else %}notif-read{% endif %}">
+        <div class="notif-card-icon-col">
+          <span class="notif-sev-icon sev-{{ n.severity }}" aria-hidden="true">
+            {% if n.severity == 'danger' %}&#33;
+            {% elif n.severity == 'warning' %}&#9888;
+            {% elif n.severity == 'success' %}&#10003;
+            {% else %}&#8505;{% endif %}
+          </span>
+        </div>
+
+        <div class="notif-card-body">
+          <div class="notif-card-top">
+            <div class="notif-card-title-wrap">
+              {% if not n.is_read %}
+                <span class="unread-blue-dot" title="Unread"></span>
+              {% endif %}
+              <strong class="notif-card-title">{{ n.title }}</strong>
+              <span class="notif-cat-badge cat-{{ n.category }}">{{ n.category|capitalize }}</span>
+            </div>
+            <span class="notif-card-time font-mono">
+              {{ n.created_at.strftime('%b %d, %Y • %H:%M UTC') if n.created_at else '' }}
+            </span>
+          </div>
+          <p class="notif-card-msg">{{ n.message }}</p>
+        </div>
+
+        <div class="notif-card-actions">
+          {% if n.action_url %}
+            <a href="{{ n.action_url }}" class="btn-sm btn-secondary" style="text-decoration:none;">Open &rarr;</a>
+          {% endif %}
+          {% if not n.is_read %}
+            <form method="POST" action="{{ url_for('mark_notification_read', notif_id=n.id) }}" style="display:inline;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <input type="hidden" name="next" value="{{ request.full_path if request.query_string else request.path }}" />
+              <button type="submit" class="btn-sm btn-primary">Mark Read</button>
+            </form>
+          {% else %}
+            <span class="notif-read-tag">&#10003; Read</span>
+          {% endif %}
+        </div>
+      </article>
+    {% else %}
+      <div class="table-card">
+        <div class="empty-state-box">
+          <div class="empty-state-title">No notifications in this view</div>
+          <p class="empty-state-desc">
+            {% if active_filter == 'unread' %}
+              You're all caught up! Every alert has been read.
+            {% else %}
+              Your budgets, spending habits, goals, and investments are looking healthy.
+            {% endif %}
+          </p>
+          {% if active_filter != 'all' %}
+            <a href="{{ url_for('notifications', filter='all') }}" class="btn-secondary btn-auto-width" style="text-decoration:none;">Show All Notifications</a>
+          {% endif %}
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

@@ -90,6 +90,11 @@
         <span class="scores-strip-sub">Live checkup from your accounts, budgets &amp; portfolio</span>
       </div>
       <div class="scores-strip-pills">
+        <a href="{{ url_for('health') }}" class="score-mini-pill score-mini-highlight">
+          <span class="score-mini-label">Overall Health</span>
+          <strong class="score-mini-val font-mono">{{ health_scores.overall.score }}/100</strong>
+          <span class="score-band-pill {{ health_scores.overall.color_class }}">{{ health_scores.overall.grade }}</span>
+        </a>
         <a href="{{ url_for('health') }}" class="score-mini-pill">
           <span class="score-mini-label">Saving Score</span>
           <strong class="score-mini-val font-mono">{{ health_scores.saving.score }}/100</strong>
