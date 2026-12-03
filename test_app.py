@@ -2,6 +2,7 @@ import os
 import sys
 import re
 import glob
+import shutil
 import subprocess
 import tempfile
 from app import app, db, init_seed_demo_accounts, compute_budget_spent
@@ -264,20 +265,20 @@ def test_fintech_platform():
             '/categories', '/reports', '/settings', '/settings?tab=alerts',
             '/health', '/notifications', '/investments?tab=planner', '/goals'
         ]
-        has_node = subprocess.run(['where', 'node'], capture_output=True).returncode == 0
+        node_bin = shutil.which('node')
         for route in all_routes:
             r = client.get(route)
             assert r.status_code == 200, f'Route {route} returned {r.status_code}'
             html = r.get_data(as_text=True)
             assert 'FinSight' not in html
-            if has_node:
+            if node_bin:
                 scripts = re.findall(r'<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script>', html, re.S | re.I)
                 for idx, s in enumerate(scripts):
                     with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as tf:
                         tf.write(s)
                         tname = tf.name
                     try:
-                        res = subprocess.run(['node', '--check', tname], capture_output=True, text=True)
+                        res = subprocess.run([node_bin, '--check', tname], capture_output=True, text=True)
                         assert res.returncode == 0, f'JS syntax error on {route} script #{idx}: {res.stderr}'
                     finally:
                         os.unlink(tname)
