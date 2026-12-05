@@ -56,8 +56,8 @@
             {% if overall_return >= 0 %}+{% endif %}{{ overall_return_pct }}% Overall
           </span>
           <span class="kpi-meta">
-            Est. 1-Yr: <strong class="font-mono text-green">{{ format_money(total_est_1yr_value) }}</strong> (+{{ format_money(total_est_1yr_gain) }})
-            <button type="button" class="help-tip" data-tip="Estimated 1-year portfolio value based on typical historical yearly return rates per asset type (Equity/MF 12%, ETF 11%, Gold 9%, Debt 7.5%, Cash 4%). Actual returns vary." aria-label="About 1-year estimate">?</button>
+            Est. 1-Yr Projection: <strong class="font-mono text-green">{{ format_money(total_est_1yr_value) }}</strong> (+{{ format_money(total_est_1yr_gain) }})
+            <button type="button" class="help-tip" data-tip="Illustrative 1-year projection based on typical asset-class benchmarks (Equity/MF 12%, ETF 11%, Gold 9%, Debt 7.5%, Cash 4%). Not included in realized Portfolio Value or Profit/Loss." aria-label="About 1-year projection">?</button>
           </span>
         </div>
       </div>
@@ -162,35 +162,45 @@
       <div class="chart-card">
         <div class="chart-header">
           <div>
-            <h3 class="chart-title">Your Growth vs. Market Average (NIFTY 50)</h3>
-            <p class="chart-subtitle">How your returns compare with the broader market over time</p>
+            <h3 class="chart-title">Your Portfolio Growth vs. Weighted Target Benchmark</h3>
+            <p class="chart-subtitle">Realized portfolio return snapshots compared against your asset-mix expected benchmark</p>
           </div>
-          <div class="timeframe-pill-selector">
-            <button type="button" class="tf-btn active" data-tf="all" onclick="filterPerfChart('all', this)">All</button>
-            <button type="button" class="tf-btn" data-tf="6m" onclick="filterPerfChart('6m', this)">6M</button>
-            <button type="button" class="tf-btn" data-tf="3m" onclick="filterPerfChart('3m', this)">3M</button>
-            <button type="button" class="tf-btn" data-tf="1m" onclick="filterPerfChart('1m', this)">1M</button>
-          </div>
+          {% if has_perf_history %}
+            <div class="timeframe-pill-selector">
+              <button type="button" class="tf-btn active" data-tf="all" onclick="filterPerfChart('all', this)">All</button>
+              <button type="button" class="tf-btn" data-tf="6m" onclick="filterPerfChart('6m', this)">6M</button>
+              <button type="button" class="tf-btn" data-tf="3m" onclick="filterPerfChart('3m', this)">3M</button>
+              <button type="button" class="tf-btn" data-tf="1m" onclick="filterPerfChart('1m', this)">1M</button>
+            </div>
+          {% endif %}
         </div>
-        <div class="line-chart-container">
-          <canvas id="portfolioPerfChart" data-labels="{{ chart_labels|tojson|forceescape }}" data-portfolio="{{ chart_portfolio_returns|tojson|forceescape }}" data-benchmark="{{ chart_benchmark_returns|tojson|forceescape }}"></canvas>
-        </div>
-        <div class="perf-chart-footer">
-          <div class="perf-legend-item">
-            <span class="perf-legend-line line-portfolio"></span>
-            <span>Your Portfolio: <strong>{{ overall_return_pct }}%</strong></span>
+        {% if has_perf_history %}
+          <div class="line-chart-container">
+            <canvas id="portfolioPerfChart" data-labels="{{ chart_labels|tojson|forceescape }}" data-portfolio="{{ chart_portfolio_returns|tojson|forceescape }}" data-benchmark="{{ chart_benchmark_returns|tojson|forceescape }}"></canvas>
           </div>
-          <div class="perf-legend-item">
-            <span class="perf-legend-line line-benchmark"></span>
-            <span>NIFTY 50 Average: <strong>{{ chart_benchmark_returns[-1] if chart_benchmark_returns else 0 }}%</strong></span>
+          <div class="perf-chart-footer">
+            <div class="perf-legend-item">
+              <span class="perf-legend-line line-portfolio"></span>
+              <span>Your Portfolio: <strong>{% if overall_return_pct >= 0 %}+{% endif %}{{ overall_return_pct }}%</strong></span>
+            </div>
+            <div class="perf-legend-item">
+              <span class="perf-legend-line line-benchmark"></span>
+              <span>Weighted Benchmark: <strong>{{ latest_bench }}%</strong></span>
+            </div>
+            <div class="perf-legend-item">
+              <span class="kpi-badge {% if portfolio_alpha >= 0 %}badge-success{% else %}badge-danger{% endif %} font-mono">
+                Alpha: {% if portfolio_alpha >= 0 %}+{% endif %}{{ portfolio_alpha }}%
+              </span>
+              <button type="button" class="help-tip" data-tip="Shows how much your realized return is ahead of or behind your portfolio's weighted expected benchmark." aria-label="What is Portfolio Alpha">?</button>
+            </div>
           </div>
-          <div class="perf-legend-item">
-            <span class="kpi-badge {% if portfolio_alpha >= 0 %}badge-success{% else %}badge-danger{% endif %} font-mono">
-              Alpha: {% if portfolio_alpha >= 0 %}+{% endif %}{{ portfolio_alpha }}%
-            </span>
-            <button type="button" class="help-tip" data-tip="Portfolio Alpha shows how much better or worse your investments did compared to the market average (NIFTY 50)." aria-label="What is Portfolio Alpha">?</button>
+        {% else %}
+          <div class="empty-state-box">
+            <div class="empty-state-title">No portfolio history yet</div>
+            <p class="empty-state-desc">Add your first investment holding to track realized portfolio growth over time.</p>
+            <button type="button" class="btn-primary btn-auto-width" onclick="openAddInvestmentModal()">+ Add Investment</button>
           </div>
-        </div>
+        {% endif %}
       </div>
     </div>
 
@@ -210,8 +220,8 @@
                 <th>Type</th>
                 <th class="text-right">Current Value</th>
                 <th class="text-right">
-                  Est. 1-Yr Value
-                  <button type="button" class="help-tip" data-tip="Projected 1-year value using typical category benchmarks (Equity/MF 12%, Gold 9%, Debt 7.5%, Cash 4%). Estimates only." aria-label="About estimated 1-year value">?</button>
+                  Est. 1-Yr Projection
+                  <button type="button" class="help-tip" data-tip="Illustrative 1-year projection using standard category benchmarks (Equity/MF 12%, Gold 9%, Debt 7.5%, Cash 4%). Estimates only." aria-label="About estimated 1-year projection">?</button>
                 </th>
                 <th class="text-right">Return</th>
               </tr>
@@ -334,8 +344,8 @@
               <th class="text-right">Profit / Loss</th>
               <th class="text-right">Return</th>
               <th class="text-right">
-                Est. 1-Yr Value &amp; Gain
-                <button type="button" class="help-tip" data-tip="Estimated 1-year value and gain based on standard annual return benchmarks (Equity/MF 12%, ETF 11%, Gold 9%, Debt 7.5%, Bond 7%, Cash 4%). This is an estimate, not guaranteed." aria-label="About estimated 1-year returns">?</button>
+                Est. 1-Yr Projection
+                <button type="button" class="help-tip" data-tip="Illustrative 1-year projection based on standard annual return benchmarks (Equity/MF 12%, ETF 11%, Gold 9%, Debt 7.5%, Bond 7%, Cash 4%). Not guaranteed." aria-label="About estimated 1-year projection">?</button>
               </th>
               <th class="text-center">Actions</th>
             </tr>
@@ -500,18 +510,25 @@
         <div class="kpi-header">
           <span class="kpi-title">
             Portfolio Alpha
-            <button type="button" class="help-tip" data-tip="How much better or worse your investments performed compared to the market average (NIFTY 50)." aria-label="What is Portfolio Alpha">?</button>
+            <button type="button" class="help-tip" data-tip="Difference between your realized portfolio return and your weighted asset-class benchmark." aria-label="What is Portfolio Alpha">?</button>
           </span>
           <div class="kpi-icon-wrap icon-blue">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
           </div>
         </div>
-        <div class="kpi-value font-mono {% if portfolio_alpha >= 0 %}text-green{% else %}text-red{% endif %}">
-          {% if portfolio_alpha >= 0 %}+{% endif %}{{ portfolio_alpha }}%
-        </div>
-        <div class="kpi-footer">
-          <span class="kpi-meta">Difference vs. NIFTY 50 market average</span>
-        </div>
+        {% if portfolio_alpha is not none %}
+          <div class="kpi-value font-mono {% if portfolio_alpha >= 0 %}text-green{% else %}text-red{% endif %}">
+            {% if portfolio_alpha >= 0 %}+{% endif %}{{ portfolio_alpha }}%
+          </div>
+          <div class="kpi-footer">
+            <span class="kpi-meta">vs. {{ latest_bench }}% weighted benchmark</span>
+          </div>
+        {% else %}
+          <div class="kpi-value font-mono text-muted">N/A</div>
+          <div class="kpi-footer">
+            <span class="kpi-meta">Add holdings to measure return vs. benchmark</span>
+          </div>
+        {% endif %}
       </div>
 
       <div class="kpi-card">
@@ -534,8 +551,8 @@
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>
           </div>
         </div>
-        <div class="kpi-value font-mono text-green">
-          {% if top_gainer %}+{{ top_gainer.return_pct }}%{% else %}N/A{% endif %}
+        <div class="kpi-value font-mono {% if top_gainer and top_gainer.return_pct < 0 %}text-red{% else %}text-green{% endif %}">
+          {% if top_gainer %}{% if top_gainer.return_pct >= 0 %}+{% endif %}{{ top_gainer.return_pct }}%{% else %}N/A{% endif %}
         </div>
         <div class="kpi-footer">
           <span class="kpi-meta">{% if top_gainer %}{{ top_gainer.asset_name }}{% else %}No holdings{% endif %}</span>
@@ -582,10 +599,10 @@
             </h3>
             <p class="chart-subtitle">Adjust amount, months, or return rate — everything updates live</p>
           </div>
-          <div class="calc-mode-toggle" role="group" aria-label="Investment mode">
+          <fieldset class="calc-mode-toggle" aria-label="Investment mode">
             <button type="button" class="calc-mode-btn active" id="mode-lumpsum-btn" onclick="setInvCalcMode('lumpsum', this)">One-Time (Lumpsum)</button>
             <button type="button" class="calc-mode-btn" id="mode-sip-btn" onclick="setInvCalcMode('sip', this)">Monthly SIP</button>
-          </div>
+          </fieldset>
         </div>
 
         <div class="planner-inputs-stack">
@@ -1088,7 +1105,11 @@
   }
 
   function escapeGoalHtml(str) {
-    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(str || '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;');
   }
 
   function updateGoalLinker() {
@@ -1255,7 +1276,7 @@
               pointHoverRadius: 6
             },
             {
-              label: 'NIFTY 50 Average (%)',
+              label: 'Weighted Benchmark (%)',
               data: perfBenchmark,
               borderColor: '#2563eb',
               backgroundColor: 'transparent',

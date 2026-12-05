@@ -50,20 +50,21 @@
           <strong class="font-mono text-green">{{ format_money(monthly_income) }}</strong>
         </div>
         <div class="compare-metric">
-          <span class="compare-label">Monthly Budgeted</span>
-          <strong class="font-mono text-blue">{{ format_money(total_monthly_allocated) }}</strong>
+          <span class="compare-label">Total Monthly Expenses</span>
+          <strong class="font-mono text-dark">{{ format_money(monthly_total_expenses) }}</strong>
         </div>
         <div class="compare-metric">
-          <span class="compare-label">Monthly Spent</span>
-          <strong class="font-mono {% if total_monthly_spent > total_monthly_allocated and total_monthly_allocated > 0 %}text-danger{% else %}text-dark{% endif %}">{{ format_money(total_monthly_spent) }} ({{ monthly_pct }}%)</strong>
+          <span class="compare-label">Monthly Budgets Tracked</span>
+          <strong class="font-mono {% if total_monthly_spent > total_monthly_allocated and total_monthly_allocated > 0 %}text-danger{% else %}text-blue{% endif %}">
+            {{ format_money(total_monthly_spent) }} / {{ format_money(total_monthly_allocated) }} ({{ monthly_pct }}%)
+          </strong>
         </div>
-        {% set monthly_remaining = total_monthly_allocated - total_monthly_spent %}
         <div class="compare-metric">
-          <span class="compare-label">Budget Remaining</span>
-          {% if monthly_remaining >= 0 %}
-            <strong class="font-mono text-green">{{ format_money(monthly_remaining) }} left</strong>
+          <span class="compare-label">Net Monthly Remaining</span>
+          {% if monthly_net_savings >= 0 %}
+            <strong class="font-mono text-green">{{ format_money(monthly_net_savings) }} saved</strong>
           {% else %}
-            <strong class="font-mono text-danger">Over by {{ format_money(monthly_remaining|abs) }}</strong>
+            <strong class="font-mono text-danger">Shortfall {{ format_money(monthly_net_savings|abs) }}</strong>
           {% endif %}
         </div>
       </div>
@@ -75,8 +76,8 @@
           <strong>Yearly Overview</strong>
           <span class="kpi-period-tag">Year {{ selected_year }}</span>
         </div>
-        {% if yearly_income > 0 and total_yearly_allocated > yearly_income %}
-          <span class="budget-status-pill status-warning">Budgets exceed income</span>
+        {% if yearly_income > 0 and yearly_total_expenses > yearly_income %}
+          <span class="budget-status-pill status-danger">Expenses exceed yearly income</span>
         {% elif total_yearly_spent > total_yearly_allocated and total_yearly_allocated > 0 %}
           <span class="budget-status-pill status-danger">Over yearly budget</span>
         {% else %}
@@ -89,20 +90,24 @@
           <strong class="font-mono text-green">{{ format_money(yearly_income) }}</strong>
         </div>
         <div class="compare-metric">
-          <span class="compare-label">Yearly Budgeted</span>
-          <strong class="font-mono text-blue">{{ format_money(total_yearly_allocated) }}</strong>
+          <span class="compare-label">Total Yearly Expenses</span>
+          <strong class="font-mono text-dark">{{ format_money(yearly_total_expenses) }}</strong>
         </div>
         <div class="compare-metric">
-          <span class="compare-label">Yearly Spent</span>
-          <strong class="font-mono {% if total_yearly_spent > total_yearly_allocated and total_yearly_allocated > 0 %}text-danger{% else %}text-dark{% endif %}">{{ format_money(total_yearly_spent) }} ({{ yearly_pct }}%)</strong>
+          <span class="compare-label">
+            Yearly Budgets Tracked
+            <button type="button" class="help-tip" data-tip="Tracks expenses logged directly under your Yearly budget categories. Annualized monthly budgets: {{ format_money(annualized_monthly_budget) }}/yr." aria-label="About yearly budgets tracked">?</button>
+          </span>
+          <strong class="font-mono {% if total_yearly_spent > total_yearly_allocated and total_yearly_allocated > 0 %}text-danger{% else %}text-blue{% endif %}">
+            {{ format_money(total_yearly_spent) }} / {{ format_money(total_yearly_allocated) }} ({{ yearly_pct }}%)
+          </strong>
         </div>
-        {% set yearly_remaining = total_yearly_allocated - total_yearly_spent %}
         <div class="compare-metric">
-          <span class="compare-label">Budget Remaining</span>
-          {% if yearly_remaining >= 0 %}
-            <strong class="font-mono text-green">{{ format_money(yearly_remaining) }} left</strong>
+          <span class="compare-label">Net Yearly Savings</span>
+          {% if yearly_net_savings >= 0 %}
+            <strong class="font-mono text-green">{{ format_money(yearly_net_savings) }} saved</strong>
           {% else %}
-            <strong class="font-mono text-danger">Over by {{ format_money(yearly_remaining|abs) }}</strong>
+            <strong class="font-mono text-danger">Shortfall {{ format_money(yearly_net_savings|abs) }}</strong>
           {% endif %}
         </div>
       </div>
@@ -169,13 +174,16 @@
           </div>
 
           <div class="budget-card-footer">
-            {% if b.remaining >= 0 %}
+            {% if b.spent == 0 %}
+              <span class="budget-remaining-text text-muted">No {{ selected_month_label }} expenses logged in this category yet</span>
+            {% elif b.remaining >= 0 %}
               <span class="budget-remaining-text text-green">&#10003; {{ format_money(b.remaining) }} left</span>
             {% else %}
               <span class="budget-remaining-text text-danger">Over budget by {{ format_money(b.remaining|abs) }}</span>
             {% endif %}
 
             <div class="budget-card-actions">
+              <button type="button" class="btn-budget-action" data-category="{{ b.name }}" onclick="openTransactionModal('expense', this.dataset.category)">+ Log Expense</button>
               <button type="button" class="btn-budget-action" data-id="{{ b.id }}" data-name="{{ b.name }}" data-allocated="{{ b.allocated }}" data-period="{{ b.period }}" data-threshold="{{ b.alert_threshold }}" onclick="openEditBudgetModal(this)">Edit</button>
               <form method="POST" action="{{ url_for('delete_budget', budget_id=b.id) }}" style="display:inline;" data-confirm="Remove budget {{ b.name }}?" onsubmit="return confirm(this.dataset.confirm);">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}"/>
@@ -224,13 +232,16 @@
           </div>
 
           <div class="budget-card-footer">
-            {% if b.remaining >= 0 %}
+            {% if b.spent == 0 %}
+              <span class="budget-remaining-text text-muted">No {{ selected_year }} expenses logged in this category yet</span>
+            {% elif b.remaining >= 0 %}
               <span class="budget-remaining-text text-green">&#10003; {{ format_money(b.remaining) }} left</span>
             {% else %}
               <span class="budget-remaining-text text-danger">Over budget by {{ format_money(b.remaining|abs) }}</span>
             {% endif %}
 
             <div class="budget-card-actions">
+              <button type="button" class="btn-budget-action" data-category="{{ b.name }}" onclick="openTransactionModal('expense', this.dataset.category)">+ Log Expense</button>
               <button type="button" class="btn-budget-action" data-id="{{ b.id }}" data-name="{{ b.name }}" data-allocated="{{ b.allocated }}" data-period="{{ b.period }}" data-threshold="{{ b.alert_threshold }}" onclick="openEditBudgetModal(this)">Edit</button>
               <form method="POST" action="{{ url_for('delete_budget', budget_id=b.id) }}" style="display:inline;" data-confirm="Remove budget {{ b.name }}?" onsubmit="return confirm(this.dataset.confirm);">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}"/>

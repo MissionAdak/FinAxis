@@ -107,7 +107,11 @@
         </a>
         <a href="{{ url_for('health') }}" class="score-mini-pill">
           <span class="score-mini-label">CIBIL Score</span>
-          <strong class="score-mini-val font-mono">{{ health_scores.cibil.score }}/900</strong>
+          {% if health_scores.cibil.has_data %}
+            <strong class="score-mini-val font-mono">{{ health_scores.cibil.score }}/900</strong>
+          {% else %}
+            <strong class="score-mini-val font-mono">—</strong>
+          {% endif %}
           <span class="score-band-pill {{ health_scores.cibil.band_class }}">{{ health_scores.cibil.band_label }}</span>
         </a>
       </div>
@@ -214,8 +218,13 @@
         {% if budget_variance >= 0 %}{{ format_money(budget_variance) }}{% else %}-{{ format_money(budget_variance|abs) }}{% endif %}
       </div>
       <div class="kpi-sub">
-        <span class="{% if budget_variance >= 0 %}kpi-badge-neutral{% else %}kpi-badge-negative{% endif %}">{{ budget_utilization }}% used</span>
-        <span>{{ format_money(total_budget_spent) }} spent of {{ format_money(total_allocated) }}</span>
+        {% if is_yearly_budget_scope and total_budget_spent == 0 and total_expense > 0 %}
+          <span class="kpi-badge-neutral">0% yearly-cap used</span>
+          <span>No yearly-category expenses yet &bull; All {{ current_year_key }} spending: {{ format_money(total_expense) }}</span>
+        {% else %}
+          <span class="{% if budget_variance >= 0 %}kpi-badge-neutral{% else %}kpi-badge-negative{% endif %}">{{ budget_utilization }}% used</span>
+          <span>{{ format_money(total_budget_spent) }} spent of {{ format_money(total_allocated) }}</span>
+        {% endif %}
       </div>
     </div>
   </div>

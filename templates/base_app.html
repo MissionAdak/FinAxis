@@ -84,29 +84,34 @@
       {% if active_page == 'investments' %}
         <div class="market-overview-card">
           <div class="mkt-header">
-            <span class="mkt-title">Market Pulse</span>
-            <span class="mkt-live-pill"><span class="status-indicator-dot"></span> LIVE</span>
+            <span class="mkt-title">Portfolio Snapshot</span>
+            <span class="mkt-live-pill">{{ sidebar_portfolio.holdings_count }} {{ 'Holding' if sidebar_portfolio.holdings_count == 1 else 'Holdings' }}</span>
           </div>
-          <div class="mkt-index-item">
-            <div class="mkt-idx-left">
-              <span class="mkt-idx-name">NIFTY 50</span>
-              <span class="mkt-idx-val font-mono">24,180.50</span>
+          {% if sidebar_portfolio.holdings_count > 0 %}
+            <div class="mkt-index-item">
+              <div class="mkt-idx-left">
+                <span class="mkt-idx-name">Current Value</span>
+                <span class="mkt-idx-val font-mono">{{ format_money(sidebar_portfolio.total_value) }}</span>
+              </div>
+              <div class="mkt-idx-right">
+                <span class="mkt-idx-chg font-mono {% if sidebar_portfolio.return_pct >= 0 %}text-green{% else %}text-danger{% endif %}">
+                  {% if sidebar_portfolio.return_pct >= 0 %}+{% endif %}{{ sidebar_portfolio.return_pct }}%
+                </span>
+              </div>
             </div>
-            <div class="mkt-idx-right">
-              <span class="mkt-idx-chg font-mono text-green">+0.65%</span>
-              <svg width="40" height="16" viewBox="0 0 40 16" fill="none" stroke="#10b981" stroke-width="2" aria-hidden="true"><polyline points="2,13 10,11 18,14 28,6 38,3"/></svg>
+            <div class="mkt-index-item">
+              <div class="mkt-idx-left">
+                <span class="mkt-idx-name">Total Profit / Loss</span>
+                <span class="mkt-idx-val font-mono {% if sidebar_portfolio.return_value >= 0 %}text-green{% else %}text-danger{% endif %}">
+                  {% if sidebar_portfolio.return_value >= 0 %}+{% endif %}{{ format_money(sidebar_portfolio.return_value) }}
+                </span>
+              </div>
             </div>
-          </div>
-          <div class="mkt-index-item">
-            <div class="mkt-idx-left">
-              <span class="mkt-idx-name">BSE SENSEX</span>
-              <span class="mkt-idx-val font-mono">79,425.80</span>
+          {% else %}
+            <div class="mkt-index-item">
+              <span class="mkt-idx-name">No investments yet — add your first holding to track live returns.</span>
             </div>
-            <div class="mkt-idx-right">
-              <span class="mkt-idx-chg font-mono text-green">+0.58%</span>
-              <svg width="40" height="16" viewBox="0 0 40 16" fill="none" stroke="#10b981" stroke-width="2" aria-hidden="true"><polyline points="2,14 12,12 20,13 30,5 38,3"/></svg>
-            </div>
-          </div>
+          {% endif %}
         </div>
       {% endif %}
 
@@ -593,7 +598,7 @@
     checkEditTransactionBalance();
   }
 
-  function openTransactionModal(defaultType) {
+  function openTransactionModal(defaultType, preselectCategory) {
     var txnType = defaultType === 'income' ? 'income' : 'expense';
     var form = document.getElementById('addTransactionForm');
     if (form) {
@@ -608,7 +613,7 @@
     if (dateInput) {
       dateInput.value = getTodayIso();
     }
-    syncTransactionModalType('add', txnType);
+    syncTransactionModalType('add', txnType, preselectCategory || '');
     var modal = document.getElementById('modal-transaction');
     if (modal) modal.classList.add('active');
   }

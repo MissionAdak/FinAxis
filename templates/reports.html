@@ -133,23 +133,30 @@
             <td class="text-right font-mono font-bold text-green">+{{ format_money(total_income) }}</td>
           </tr>
           <tr>
-            <td>Estimated Everyday &amp; Direct Spending</td>
-            <td><span class="tag-mode">Day-to-Day</span></td>
-            <td class="text-right font-mono text-dark">-{{ format_money(cogs_estimate) }}</td>
+            <td>Essential &amp; Operating Expenses</td>
+            <td><span class="tag-mode">Actual Needs / Fixed</span></td>
+            <td class="text-right font-mono text-dark">-{{ format_money(essential_expenses) }}</td>
           </tr>
           <tr class="row-subtotal">
-            <td><strong>Remaining After Direct Spending</strong></td>
-            <td><span class="text-muted text-xs">Income minus direct expenses</span></td>
-            <td class="text-right font-mono font-bold text-blue">{{ format_money(gross_margin) }}</td>
+            <td><strong>Remaining After Essential Expenses</strong></td>
+            <td><span class="text-muted text-xs">Income minus actual essential expenses</span></td>
+            <td class="text-right font-mono font-bold text-blue">{{ format_money(after_essential_balance) }}</td>
           </tr>
           <tr>
-            <td>Estimated Fixed Bills &amp; Other Costs</td>
-            <td><span class="tag-mode">Bills &amp; Fixed</span></td>
-            <td class="text-right font-mono text-dark">-{{ format_money(overheads_estimate) }}</td>
+            <td>Discretionary &amp; Lifestyle Expenses</td>
+            <td><span class="tag-mode">Actual Wants / Other</span></td>
+            <td class="text-right font-mono text-dark">-{{ format_money(discretionary_expenses) }}</td>
           </tr>
+          {% if savings_outflows > 0 %}
+            <tr>
+              <td>Savings &amp; Goal Outflows</td>
+              <td><span class="tag-mode">Goal / SIP Transfers</span></td>
+              <td class="text-right font-mono text-dark">-{{ format_money(savings_outflows) }}</td>
+            </tr>
+          {% endif %}
           <tr class="row-total">
             <td><strong>Total Money Saved</strong></td>
-            <td><span class="tag-acc-type tag-acc-bank">Income minus Expenses</span></td>
+            <td><span class="tag-acc-type tag-acc-bank">Income minus Actual Expenses</span></td>
             <td class="text-right font-mono font-bold {% if net_profit >= 0 %}text-green{% else %}text-danger{% endif %}">
               {{ format_money(net_profit) }}
             </td>
@@ -157,6 +164,38 @@
         </tbody>
       </table>
     </div>
+
+    {% if expense_category_rows %}
+      <div class="statement-table-wrapper" style="margin-top: 28px;">
+        <h3 class="statement-subtitle">Actual Expense Breakdown by Category ({{ period_label }})</h3>
+        <table class="statement-full-table">
+          <thead>
+            <tr>
+              <th>Category</th>
+              <th>Classification</th>
+              <th class="text-right">Share (%)</th>
+              <th class="text-right">Amount ({{ currency_code }})</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in expense_category_rows %}
+              <tr>
+                <td><strong>{{ row.name }}</strong></td>
+                <td><span class="tag-category">{{ row.bucket_label }}</span></td>
+                <td class="text-right font-mono">{{ row.pct }}%</td>
+                <td class="text-right font-mono font-bold">{{ format_money(row.amount) }}</td>
+              </tr>
+            {% endfor %}
+            <tr class="row-total">
+              <td><strong>Total Expenses</strong></td>
+              <td><span class="text-muted text-xs">100% reconciled to logged transactions</span></td>
+              <td class="text-right font-mono font-bold">100.0%</td>
+              <td class="text-right font-mono font-bold">{{ format_money(total_expense) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
 
     <div class="statement-table-wrapper" style="margin-top: 32px;">
       <h3 class="statement-subtitle">Live Budget Overview</h3>

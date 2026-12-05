@@ -100,7 +100,7 @@
           </h3>
           <p class="chart-subtitle">
             {% if health.cibil.is_override %}
-              Showing your saved custom CIBIL score (FinAxis estimate: {{ health.cibil.estimated_score }})
+              Showing your saved custom CIBIL score{% if health.cibil.estimated_score is not none %} (FinAxis estimate: {{ health.cibil.estimated_score }}){% endif %}
             {% else %}
               Estimated live from your FinAxis credit usage, budgets, and savings buffer
             {% endif %}
@@ -109,21 +109,28 @@
         <span class="score-band-pill {{ health.cibil.band_class }}">{{ health.cibil.band_label }}</span>
       </div>
 
-      <div class="cibil-gauge-wrap">
-        <canvas
-          id="cibilGaugeChart"
-          data-score="{{ health.cibil.score }}"
-          data-color="{{ health.cibil.band_color }}"
-          data-band="{{ health.cibil.band_label }}"
-        ></canvas>
-        <div class="cibil-gauge-center">
-          <div class="cibil-score-num font-mono">{{ health.cibil.score }}</div>
-          <div class="cibil-score-max">out of 900</div>
-          <span class="cibil-source-tag">
-            {% if health.cibil.is_override %}Your Real Score{% else %}FinAxis Estimate{% endif %}
-          </span>
+      {% if health.cibil.has_data %}
+        <div class="cibil-gauge-wrap">
+          <canvas
+            id="cibilGaugeChart"
+            data-score="{{ health.cibil.score }}"
+            data-color="{{ health.cibil.band_color }}"
+            data-band="{{ health.cibil.band_label }}"
+          ></canvas>
+          <div class="cibil-gauge-center">
+            <div class="cibil-score-num font-mono">{{ health.cibil.score }}</div>
+            <div class="cibil-score-max">out of 900</div>
+            <span class="cibil-source-tag">
+              {% if health.cibil.is_override %}Your Real Score{% else %}FinAxis Estimate{% endif %}
+            </span>
+          </div>
         </div>
-      </div>
+      {% else %}
+        <div class="empty-state-box">
+          <div class="empty-state-title">No CIBIL estimate yet</div>
+          <p class="empty-state-desc">Log your first account or transactions to calculate a live estimate, or enter your actual CIBIL score below.</p>
+        </div>
+      {% endif %}
 
       <div class="cibil-band-legend">
         <div class="cibil-band-item"><span class="band-dot dot-poor"></span><span>300–549 Poor</span></div>
@@ -176,14 +183,21 @@
         <span class="kpi-badge badge-info font-mono">300 – 900 Scale</span>
       </div>
 
-      <div class="cibil-trend-canvas-wrap">
-        <canvas
-          id="cibilTrendChart"
-          data-labels="{{ health.cibil.labels|tojson|forceescape }}"
-          data-history="{{ health.cibil.history|tojson|forceescape }}"
-          data-color="{{ health.cibil.band_color }}"
-        ></canvas>
-      </div>
+      {% if health.cibil.history %}
+        <div class="cibil-trend-canvas-wrap">
+          <canvas
+            id="cibilTrendChart"
+            data-labels="{{ health.cibil.labels|tojson|forceescape }}"
+            data-history="{{ health.cibil.history|tojson|forceescape }}"
+            data-color="{{ health.cibil.band_color }}"
+          ></canvas>
+        </div>
+      {% else %}
+        <div class="empty-state-box">
+          <div class="empty-state-title">No monthly trend history yet</div>
+          <p class="empty-state-desc">Log income and expenses across active months to chart your real CIBIL health trend over time.</p>
+        </div>
+      {% endif %}
 
       <div class="health-tips-box">
         <div class="health-tips-title">How to Keep Your Credit Score Strong</div>
@@ -330,168 +344,180 @@
 
 {% block scripts %}
 <script>
+  function getPillarBarColor(v) {
+    if (v >= 80) return '#10b981';
+    if (v >= 60) return '#2563eb';
+    if (v >= 40) return '#f59e0b';
+    return '#ef4444';
+  }
+
+  function initHealthPillarsChart(gridColor, textColor) {
+    var pillarsEl = document.getElementById('healthPillarsChart');
+    if (!pillarsEl || typeof Chart === 'undefined') return;
+
+    var pLabels = JSON.parse(pillarsEl.dataset.labels || '[]');
+    var pPcts = JSON.parse(pillarsEl.dataset.pcts || '[]');
+    var pPts = JSON.parse(pillarsEl.dataset.points || '[]');
+    var pMax = JSON.parse(pillarsEl.dataset.max || '[]');
+    var pColors = pPcts.map(getPillarBarColor);
+
+    new Chart(pillarsEl, {
+      type: 'bar',
+      data: {
+        labels: pLabels,
+        datasets: [{
+          label: 'Pillar Score (%)',
+          data: pPcts,
+          backgroundColor: pColors,
+          borderRadius: 6,
+          barThickness: 18
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: function(ctx) {
+                var i = ctx.dataIndex;
+                return ' ' + pPts[i] + ' / ' + pMax[i] + ' pts (' + pPcts[i] + '%)';
+              }
+            }
+          }
+        },
+        scales: {
+          x: {
+            min: 0,
+            max: 100,
+            grid: { color: gridColor },
+            ticks: {
+              color: textColor,
+              callback: function(v) { return v + '%'; }
+            }
+          },
+          y: {
+            grid: { display: false },
+            ticks: { color: textColor }
+          }
+        }
+      }
+    });
+  }
+
+  function initCibilGaugeChart(trackColor) {
+    var gaugeEl = document.getElementById('cibilGaugeChart');
+    if (!gaugeEl || typeof Chart === 'undefined') return;
+
+    var score = Math.max(300, Math.min(900, Number(gaugeEl.dataset.score || '680')));
+    var fillColor = gaugeEl.dataset.color || '#2563eb';
+    var filledSpan = score - 300;
+    var remainingSpan = 900 - score;
+
+    new Chart(gaugeEl, {
+      type: 'doughnut',
+      data: {
+        labels: ['CIBIL Score', 'Remaining'],
+        datasets: [{
+          data: [filledSpan, remainingSpan],
+          backgroundColor: [fillColor, trackColor],
+          borderWidth: 0,
+          borderRadius: [10, 0]
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        rotation: -90,
+        circumference: 180,
+        cutout: '76%',
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: function(ctx) {
+                if (ctx.dataIndex === 0) {
+                  return ' CIBIL Score: ' + score + ' / 900';
+                }
+                return ' Headroom to 900: ' + remainingSpan + ' pts';
+              }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function initCibilTrendChart(isDark, gridColor, textColor) {
+    var trendEl = document.getElementById('cibilTrendChart');
+    if (!trendEl || typeof Chart === 'undefined') return;
+
+    var labels = JSON.parse(trendEl.dataset.labels || '[]');
+    var history = JSON.parse(trendEl.dataset.history || '[]');
+    var lineColor = trendEl.dataset.color || '#2563eb';
+    var minScore = history.length ? Math.max(300, Math.floor((Math.min.apply(null, history) - 40) / 50) * 50) : 550;
+    var maxScore = history.length ? Math.min(900, Math.ceil((Math.max.apply(null, history) + 40) / 50) * 50) : 900;
+    if (maxScore - minScore < 100) {
+      minScore = Math.max(300, maxScore - 150);
+    }
+
+    new Chart(trendEl, {
+      type: 'line',
+      data: {
+        labels: labels,
+        datasets: [{
+          label: 'CIBIL Score',
+          data: history,
+          borderColor: lineColor,
+          backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : 'rgba(37, 99, 235, 0.10)',
+          borderWidth: 3,
+          tension: 0.32,
+          fill: true,
+          pointRadius: 4,
+          pointHoverRadius: 6,
+          pointBackgroundColor: lineColor
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: function(ctx) {
+                return ' CIBIL Score: ' + ctx.parsed.y + ' / 900';
+              }
+            }
+          }
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: { color: textColor }
+          },
+          y: {
+            min: minScore,
+            max: maxScore,
+            grid: { color: gridColor },
+            ticks: { color: textColor, stepSize: 50 }
+          }
+        }
+      }
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', function() {
     var isDark = document.documentElement.dataset.theme === 'dark';
     var trackColor = isDark ? '#1f2937' : '#e2e8f0';
     var gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
     var textColor = isDark ? '#94a3b8' : '#64748b';
 
-    var pillarsEl = document.getElementById('healthPillarsChart');
-    if (pillarsEl && typeof Chart !== 'undefined') {
-      var pLabels = JSON.parse(pillarsEl.dataset.labels || '[]');
-      var pPcts = JSON.parse(pillarsEl.dataset.pcts || '[]');
-      var pPts = JSON.parse(pillarsEl.dataset.points || '[]');
-      var pMax = JSON.parse(pillarsEl.dataset.max || '[]');
-      var pColors = pPcts.map(function(v) {
-        if (v >= 80) return '#10b981';
-        if (v >= 60) return '#2563eb';
-        if (v >= 40) return '#f59e0b';
-        return '#ef4444';
-      });
-
-      new Chart(pillarsEl, {
-        type: 'bar',
-        data: {
-          labels: pLabels,
-          datasets: [{
-            label: 'Pillar Score (%)',
-            data: pPcts,
-            backgroundColor: pColors,
-            borderRadius: 6,
-            barThickness: 18
-          }]
-        },
-        options: {
-          indexAxis: 'y',
-          responsive: true,
-          maintainAspectRatio: false,
-          plugins: {
-            legend: { display: false },
-            tooltip: {
-              callbacks: {
-                label: function(ctx) {
-                  var i = ctx.dataIndex;
-                  return ' ' + pPts[i] + ' / ' + pMax[i] + ' pts (' + pPcts[i] + '%)';
-                }
-              }
-            }
-          },
-          scales: {
-            x: {
-              min: 0,
-              max: 100,
-              grid: { color: gridColor },
-              ticks: {
-                color: textColor,
-                callback: function(v) { return v + '%'; }
-              }
-            },
-            y: {
-              grid: { display: false },
-              ticks: { color: textColor }
-            }
-          }
-        }
-      });
-    }
-
-    var gaugeEl = document.getElementById('cibilGaugeChart');
-    if (gaugeEl && typeof Chart !== 'undefined') {
-      var score = Math.max(300, Math.min(900, Number(gaugeEl.dataset.score || '680')));
-      var fillColor = gaugeEl.dataset.color || '#2563eb';
-      var filledSpan = score - 300;
-      var remainingSpan = 900 - score;
-
-      new Chart(gaugeEl, {
-        type: 'doughnut',
-        data: {
-          labels: ['CIBIL Score', 'Remaining'],
-          datasets: [{
-            data: [filledSpan, remainingSpan],
-            backgroundColor: [fillColor, trackColor],
-            borderWidth: 0,
-            borderRadius: [10, 0]
-          }]
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          rotation: -90,
-          circumference: 180,
-          cutout: '76%',
-          plugins: {
-            legend: { display: false },
-            tooltip: {
-              callbacks: {
-                label: function(ctx) {
-                  if (ctx.dataIndex === 0) {
-                    return ' CIBIL Score: ' + score + ' / 900';
-                  }
-                  return ' Headroom to 900: ' + remainingSpan + ' pts';
-                }
-              }
-            }
-          }
-        }
-      });
-    }
-
-    var trendEl = document.getElementById('cibilTrendChart');
-    if (trendEl && typeof Chart !== 'undefined') {
-      var labels = JSON.parse(trendEl.dataset.labels || '[]');
-      var history = JSON.parse(trendEl.dataset.history || '[]');
-      var lineColor = trendEl.dataset.color || '#2563eb';
-      var minScore = history.length ? Math.max(300, Math.floor((Math.min.apply(null, history) - 40) / 50) * 50) : 550;
-      var maxScore = history.length ? Math.min(900, Math.ceil((Math.max.apply(null, history) + 40) / 50) * 50) : 900;
-      if (maxScore - minScore < 100) {
-        minScore = Math.max(300, maxScore - 150);
-      }
-
-      new Chart(trendEl, {
-        type: 'line',
-        data: {
-          labels: labels,
-          datasets: [{
-            label: 'CIBIL Score',
-            data: history,
-            borderColor: lineColor,
-            backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : 'rgba(37, 99, 235, 0.10)',
-            borderWidth: 3,
-            tension: 0.32,
-            fill: true,
-            pointRadius: 4,
-            pointHoverRadius: 6,
-            pointBackgroundColor: lineColor
-          }]
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          plugins: {
-            legend: { display: false },
-            tooltip: {
-              callbacks: {
-                label: function(ctx) {
-                  return ' CIBIL Score: ' + ctx.parsed.y + ' / 900';
-                }
-              }
-            }
-          },
-          scales: {
-            x: {
-              grid: { display: false },
-              ticks: { color: textColor }
-            },
-            y: {
-              min: minScore,
-              max: maxScore,
-              grid: { color: gridColor },
-              ticks: { color: textColor, stepSize: 50 }
-            }
-          }
-        }
-      });
-    }
+    initHealthPillarsChart(gridColor, textColor);
+    initCibilGaugeChart(trackColor);
+    initCibilTrendChart(isDark, gridColor, textColor);
   });
 </script>
 {% endblock %}

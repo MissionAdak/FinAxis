@@ -65,6 +65,9 @@ PAY_CREDIT_CARD = 'Credit Card'
 PAY_BANK_TRANSFER = 'Bank Transfer'
 ASSET_MUTUAL_FUND = 'Mutual Fund'
 CAT_SAVINGS_GOALS = 'Savings & Goals'
+BUDGET_DATACENTER_CAP = 'Annual Datacenter Hardware Cap'
+BUDGET_STOREFRONT_RENOVATION = 'Storefront Annual Renovation'
+BUDGET_VACATION_TRAVEL = 'Annual Vacation & Travel Fund'
 FMT_MONTH_LABEL = '%b %Y'
 RE_YEAR_MONTH = r'^\d{4}-\d{2}$'
 RE_YEAR_ONLY = r'^\d{4}$'
@@ -145,7 +148,7 @@ def compute_budget_spent(user_id, budget, month_key=None, year_key=None, today_s
     total = db.session.query(func.coalesce(func.sum(Transaction.amount), 0.0)).filter(
         Transaction.user_id == user_id,
         Transaction.txn_type == 'expense',
-        func.lower(Transaction.category) == budget.name.strip().lower(),
+        func.trim(func.lower(Transaction.category)) == budget.name.strip().lower(),
         Transaction.date.like(f'{prefix}%'),
         Transaction.date <= cutoff
     ).scalar()
@@ -201,7 +204,7 @@ def compute_pct_change(current_val, prev_val, prev_label):
 def sync_budget_spent_cache(user_id, category):
     matched = BudgetCategory.query.filter(
         BudgetCategory.user_id == user_id,
-        func.lower(BudgetCategory.name) == category.strip().lower()
+        func.trim(func.lower(BudgetCategory.name)) == category.strip().lower()
     ).all()
     for b in matched:
         b.spent = compute_budget_spent(user_id, b)
@@ -451,6 +454,21 @@ def _build_expense_category_options(user):
     return options
 
 
+def _compute_sidebar_portfolio(user):
+    inv_list = list(user.investments)
+    total_val = round(sum(i.current_value for i in inv_list), 2)
+    total_inv = round(sum(i.invested_value for i in inv_list), 2)
+    ret_val = round(total_val - total_inv, 2)
+    ret_pct = round((ret_val / total_inv) * 100.0, 2) if total_inv > 0 else 0.0
+    return {
+        'total_value': total_val,
+        'total_invested': total_inv,
+        'return_value': ret_val,
+        'return_pct': ret_pct,
+        'holdings_count': len(inv_list)
+    }
+
+
 @app.context_processor
 def inject_global_context():
     if 'csrf_token' not in session:
@@ -464,6 +482,13 @@ def inject_global_context():
     goal_alerts = []
     navbar_notifications = []
     unread_notif_count = 0
+    sidebar_portfolio = {
+        'total_value': 0.0,
+        'total_invested': 0.0,
+        'return_value': 0.0,
+        'return_pct': 0.0,
+        'holdings_count': 0
+    }
     sidebar_summary = {
         'month_label': get_period_keys()['current_month_label'],
         'income': 0.0,
@@ -480,6 +505,7 @@ def inject_global_context():
         investment_alerts = _collect_investment_alerts(current_user)
         goal_alerts = _collect_goal_alerts(current_user)
         sidebar_summary = _compute_sidebar_summary(current_user)
+        sidebar_portfolio = _compute_sidebar_portfolio(current_user)
         _sync_user_notifications(current_user)
         unread_q = Notification.query.filter_by(
             user_id=current_user.id,
@@ -504,6 +530,7 @@ def inject_global_context():
         'unread_notif_count': unread_notif_count,
         'total_notif_count': total_notif_count,
         'sidebar_summary': sidebar_summary,
+        'sidebar_portfolio': sidebar_portfolio,
         'expense_category_options': _build_expense_category_options(current_user),
         'income_category_options': DEFAULT_INCOME_CATEGORIES,
         'today_iso': datetime.now().strftime('%Y-%m-%d'),
@@ -627,7 +654,7 @@ def _build_admin_month_txns(user, m, idx, primary_acc, credit_acc, wallet_acc):
     ]
     if m['month'] in (4, 10):
         txns.append(
-            Transaction(user_id=user.id, account_id=primary_acc.id, title='Datacenter Server Upgrade', category='Annual Datacenter Hardware Cap', amount=round(1450000.0 * factor, 2), txn_type='expense', payment_mode=PAY_BANK_TRANSFER, date=_clamp_seed_day(mo_key, 12), status='Completed', notes=f"{m['label']} Hardware expansion")
+            Transaction(user_id=user.id, account_id=primary_acc.id, title='Datacenter Server Upgrade', category=BUDGET_DATACENTER_CAP, amount=round(1450000.0 * factor, 2), txn_type='expense', payment_mode=PAY_BANK_TRANSFER, date=_clamp_seed_day(mo_key, 12), status='Completed', notes=f"{m['label']} Hardware expansion")
         )
     return txns
 
@@ -644,7 +671,7 @@ def _build_shop_month_txns(user, m, idx, primary_acc, wallet_acc):
     ]
     if m['month'] in (3, 9):
         txns.append(
-            Transaction(user_id=user.id, account_id=primary_acc.id, title='Storefront Display & Lighting Refresh', category='Storefront Annual Renovation', amount=round(420000.0 * factor, 2), txn_type='expense', payment_mode=PAY_BANK_TRANSFER, date=_clamp_seed_day(mo_key, 14), status='Completed', notes=f"{m['label']} Annual store upgrade")
+            Transaction(user_id=user.id, account_id=primary_acc.id, title='Storefront Display & Lighting Refresh', category=BUDGET_STOREFRONT_RENOVATION, amount=round(420000.0 * factor, 2), txn_type='expense', payment_mode=PAY_BANK_TRANSFER, date=_clamp_seed_day(mo_key, 14), status='Completed', notes=f"{m['label']} Annual store upgrade")
         )
     return txns
 
@@ -664,7 +691,7 @@ def _build_personal_month_txns(user, m, idx, primary_acc, credit_acc, wallet_acc
     ]
     if m['month'] in (5, 10):
         txns.append(
-            Transaction(user_id=user.id, account_id=credit_acc.id, title='Family Trip Flights & Hotel', category='Annual Vacation & Travel Fund', amount=round(base_income * 0.52, 2), txn_type='expense', payment_mode=PAY_CREDIT_CARD, date=_clamp_seed_day(mo_key, 12), status='Completed', notes=f"{m['label']} Annual holiday booking")
+            Transaction(user_id=user.id, account_id=credit_acc.id, title='Family Trip Flights & Hotel', category=BUDGET_VACATION_TRAVEL, amount=round(base_income * 0.52, 2), txn_type='expense', payment_mode=PAY_CREDIT_CARD, date=_clamp_seed_day(mo_key, 12), status='Completed', notes=f"{m['label']} Annual holiday booking")
         )
     return txns
 
@@ -676,7 +703,7 @@ def _seed_admin_ledger(user, months, primary_acc, credit_acc, wallet_acc):
         BudgetCategory(user_id=user.id, name='Regulatory & Security Compliance', allocated=250000.0, spent=0.0, period='Monthly', alert_threshold=80),
         BudgetCategory(user_id=user.id, name='Enterprise Merchant Acquisition', allocated=350000.0, spent=0.0, period='Monthly', alert_threshold=80),
         BudgetCategory(user_id=user.id, name='Corporate Facilities & Utilities', allocated=300000.0, spent=0.0, period='Monthly', alert_threshold=80),
-        BudgetCategory(user_id=user.id, name='Annual Datacenter Hardware Cap', allocated=4500000.0, spent=0.0, period='Yearly', alert_threshold=75)
+        BudgetCategory(user_id=user.id, name=BUDGET_DATACENTER_CAP, allocated=4500000.0, spent=0.0, period='Yearly', alert_threshold=75)
     ]
     txns = []
     for idx, m in enumerate(months):
@@ -691,7 +718,7 @@ def _seed_shop_ledger(user, months, primary_acc, wallet_acc):
         BudgetCategory(user_id=user.id, name='Retail Staff Wages & Overtime', allocated=160000.0, spent=0.0, period='Monthly', alert_threshold=80),
         BudgetCategory(user_id=user.id, name='POS Terminals & Merchant Fees', allocated=65000.0, spent=0.0, period='Monthly', alert_threshold=80),
         BudgetCategory(user_id=user.id, name='Local Promotional Campaigns', allocated=50000.0, spent=0.0, period='Monthly', alert_threshold=80),
-        BudgetCategory(user_id=user.id, name='Storefront Annual Renovation', allocated=1500000.0, spent=0.0, period='Yearly', alert_threshold=70)
+        BudgetCategory(user_id=user.id, name=BUDGET_STOREFRONT_RENOVATION, allocated=1500000.0, spent=0.0, period='Yearly', alert_threshold=70)
     ]
     txns = []
     for idx, m in enumerate(months):
@@ -707,7 +734,7 @@ def _seed_personal_ledger(user, months, primary_acc, credit_acc, wallet_acc):
         BudgetCategory(user_id=user.id, name='Utilities, Mobile & Internet', allocated=round(base_income * 0.08, 0), spent=0.0, period='Monthly', alert_threshold=80),
         BudgetCategory(user_id=user.id, name='Transportation & Auto Fuel', allocated=round(base_income * 0.10, 0), spent=0.0, period='Monthly', alert_threshold=80),
         BudgetCategory(user_id=user.id, name='Savings, SIPs & Mutual Funds', allocated=round(base_income * 0.25, 0), spent=0.0, period='Monthly', alert_threshold=90),
-        BudgetCategory(user_id=user.id, name='Annual Vacation & Travel Fund', allocated=round(base_income * 1.5, 0), spent=0.0, period='Yearly', alert_threshold=75)
+        BudgetCategory(user_id=user.id, name=BUDGET_VACATION_TRAVEL, allocated=round(base_income * 1.5, 0), spent=0.0, period='Yearly', alert_threshold=75)
     ]
     txns = []
     for idx, m in enumerate(months):
@@ -761,30 +788,74 @@ def _build_month_txns_for_role(user, m, idx, primary_acc, credit_acc, wallet_acc
     return _build_personal_month_txns(user, m, idx, primary_acc, credit_acc, wallet_acc)
 
 
-def ensure_multi_year_demo_history(user):
-    existing_txns = Transaction.query.filter_by(user_id=user.id).all()
+def _backfill_demo_yearly_budget_txn(user, primary_acc, credit_acc):
+    keys = get_period_keys()
+    cur_y = keys['current_year_key']
+    cutoff = keys['today_str']
+    role_yearly_specs = {
+        'admin': (BUDGET_DATACENTER_CAP, 'Datacenter Server Upgrade', 1450000.0, PAY_BANK_TRANSFER, primary_acc.id, 'Annual hardware expansion'),
+        'shop_owner': (BUDGET_STOREFRONT_RENOVATION, 'Storefront Display & Lighting Refresh', 420000.0, PAY_BANK_TRANSFER, primary_acc.id, 'Annual store upgrade'),
+        'user': (BUDGET_VACATION_TRAVEL, 'Family Trip Flights & Hotel', round(((user.total_income or 1020000.0) / 12.0) * 0.52, 2), PAY_CREDIT_CARD, credit_acc.id, 'Annual holiday booking'),
+    }
+    spec = role_yearly_specs.get(user.role)
+    if not spec:
+        return False
+    cat_name, title, amt, pay_mode, acc_id, note = spec
+    yearly_budget = BudgetCategory.query.filter(
+        BudgetCategory.user_id == user.id,
+        BudgetCategory.period == 'Yearly',
+        func.trim(func.lower(BudgetCategory.name)) == cat_name.lower()
+    ).first()
+    if not yearly_budget:
+        return False
+    existing_spent = compute_budget_spent(user.id, yearly_budget, keys['current_month_key'], cur_y, cutoff)
+    if existing_spent > 0:
+        return False
+    target_mo = f'{cur_y}-{min(keys["now"].month, 5):02d}'
+    db.session.add(Transaction(
+        user_id=user.id,
+        account_id=acc_id,
+        title=title,
+        category=cat_name,
+        amount=amt,
+        txn_type='expense',
+        payment_mode=pay_mode,
+        date=_clamp_seed_day(target_mo, 12),
+        status='Completed',
+        notes=note
+    ))
+    return True
+
+
+def _seed_missing_multi_year_months(user, existing_txns, primary_acc, credit_acc, wallet_acc):
     existing_years = {t.date[:4] for t in existing_txns if t.date and len(t.date) >= 4}
     if len(existing_years) >= 2:
-        return
+        return False
+    existing_months = {t.date[:7] for t in existing_txns if t.date and len(t.date) >= 7}
+    changed = False
+    for idx, m in enumerate(get_multi_year_months()):
+        if m['key'] not in existing_months:
+            for t in _build_month_txns_for_role(user, m, idx, primary_acc, credit_acc, wallet_acc):
+                db.session.add(t)
+                changed = True
+    return changed
 
+
+def ensure_multi_year_demo_history(user):
     accounts = Account.query.filter_by(user_id=user.id).order_by(Account.id.asc()).all()
     if not accounts:
         return
-
-    existing_months = {t.date[:7] for t in existing_txns if t.date and len(t.date) >= 7}
     primary_acc = accounts[0]
     credit_acc = next((a for a in accounts if a.account_type == PAY_CREDIT_CARD), primary_acc)
     wallet_acc = next((a for a in accounts if a.account_type == 'Wallet'), primary_acc)
 
-    new_txns = []
-    for idx, m in enumerate(get_multi_year_months()):
-        if m['key'] not in existing_months:
-            new_txns.extend(_build_month_txns_for_role(user, m, idx, primary_acc, credit_acc, wallet_acc))
+    existing_txns = Transaction.query.filter_by(user_id=user.id).all()
+    changed = _seed_missing_multi_year_months(user, existing_txns, primary_acc, credit_acc, wallet_acc)
+    if _backfill_demo_yearly_budget_txn(user, primary_acc, credit_acc):
+        changed = True
 
-    if not new_txns:
+    if not changed:
         return
-    for t in new_txns:
-        db.session.add(t)
     db.session.commit()
     for b in BudgetCategory.query.filter_by(user_id=user.id).all():
         b.spent = compute_budget_spent(user.id, b)
@@ -834,32 +905,34 @@ def seed_user_investments_and_goals(user):
         db.session.add(inv)
     db.session.commit()
 
-    history_points = [
-        ('2026-06-01', 0.88, 0.90, 2.2, 1.8),
-        ('2026-06-15', 0.89, 0.92, 3.4, 2.6),
-        ('2026-07-01', 0.90, 0.94, 4.4, 3.5),
-        ('2026-07-15', 0.91, 0.96, 5.5, 4.1),
-        ('2026-08-01', 0.92, 0.98, 6.5, 5.2),
-        ('2026-08-15', 0.93, 1.01, 8.6, 6.0),
-        ('2026-09-01', 0.95, 1.04, 9.5, 7.3),
-        ('2026-09-15', 0.96, 1.07, 11.5, 8.1),
-        ('2026-10-01', 0.97, 1.10, 13.4, 9.2),
-        ('2026-10-15', 0.98, 1.13, 15.3, 10.4),
-        ('2026-11-01', 0.99, 1.16, 17.2, 11.8),
-        ('2026-11-15', 1.00, 1.19, 19.0, 12.5)
+    seeded_invs = Investment.query.filter_by(user_id=user.id).all()
+    total_inv = round(sum(i.invested_value for i in seeded_invs), 2)
+    total_cur = round(sum(i.current_value for i in seeded_invs), 2)
+    real_ret_pct = round(((total_cur - total_inv) / total_inv) * 100.0, 2) if total_inv > 0 else 0.0
+    weighted_bench = _compute_weighted_expected_return(seeded_invs)
+
+    history_scales = [
+        ('2026-06-01', 0.88, 0.15),
+        ('2026-07-01', 0.90, 0.30),
+        ('2026-08-01', 0.92, 0.45),
+        ('2026-09-01', 0.95, 0.62),
+        ('2026-10-01', 0.97, 0.80),
+        ('2026-11-01', 0.99, 0.92),
+        (datetime.now().strftime('%Y-%m-%d'), 1.00, 1.00)
     ]
 
-    total_inv = sum(i.invested_value for i in user.investments)
-    total_cur = sum(i.current_value for i in user.investments)
-
-    for hp in history_points:
+    for dt_str, inv_scale, ret_scale in history_scales:
+        snap_inv = round(total_inv * inv_scale, 2)
+        snap_ret = round(real_ret_pct * ret_scale, 2)
+        snap_val = round(snap_inv * (1.0 + (snap_ret / 100.0)), 2) if ret_scale < 1.0 else total_cur
+        snap_bench = round(weighted_bench * ret_scale, 2)
         ph = PortfolioHistory(
             user_id=user.id,
-            date=hp[0],
-            invested_total=round(total_inv * hp[1], 2),
-            portfolio_value=round(total_cur * hp[2], 2),
-            portfolio_return_pct=hp[3],
-            benchmark_return_pct=hp[4]
+            date=dt_str,
+            invested_total=snap_inv,
+            portfolio_value=snap_val,
+            portfolio_return_pct=snap_ret,
+            benchmark_return_pct=snap_bench
         )
         db.session.add(ph)
 
@@ -1218,7 +1291,7 @@ def _compute_dashboard_budget_kpi(user_id, budgets, period, keys):
     use_yearly = (period == 'year') and any(b.period == 'Yearly' for b in budgets)
     if use_yearly:
         target_budgets = [b for b in budgets if b.period == 'Yearly']
-        scope_label = f"Yearly Budgets ({keys['current_year_key']})"
+        scope_label = f"Yearly-Specific Budgets ({keys['current_year_key']})"
     else:
         target_budgets = [b for b in budgets if b.period == 'Monthly']
         scope_label = f"Monthly Budgets ({keys['current_month_label']})"
@@ -1230,15 +1303,12 @@ def _compute_dashboard_budget_kpi(user_id, budgets, period, keys):
     ), 2)
     utilization = round((total_spent / total_allocated * 100), 1) if total_allocated > 0 else 0.0
     variance = round(total_allocated - total_spent, 2)
-    return total_allocated, total_spent, utilization, variance, scope_label
+    return total_allocated, total_spent, utilization, variance, scope_label, use_yearly
 
 
 @app.route('/dashboard')
 @login_required
 def dashboard():
-    if not current_user.budgets and not current_user.transactions:
-        seed_user_financial_profile(current_user)
-
     all_transactions = Transaction.query.filter_by(user_id=current_user.id).order_by(Transaction.date.desc(), Transaction.id.desc()).all()
     scope = _resolve_period_scope(all_transactions, default_period='month')
     keys = scope['keys']
@@ -1258,7 +1328,7 @@ def dashboard():
     spend_pct = round((total_expense / total_income * 100), 1) if total_income > 0 else 0.0
 
     income_delta, expense_delta = _compute_dashboard_comparisons(period, keys, scope['actual_all'], total_income, total_expense)
-    total_allocated, total_budget_spent, budget_utilization, budget_variance, budget_scope_label = _compute_dashboard_budget_kpi(
+    total_allocated, total_budget_spent, budget_utilization, budget_variance, budget_scope_label, is_yearly_budget_scope = _compute_dashboard_budget_kpi(
         current_user.id, budgets, period, keys
     )
 
@@ -1293,6 +1363,7 @@ def dashboard():
         budget_utilization=budget_utilization,
         budget_variance=budget_variance,
         budget_scope_label=budget_scope_label,
+        is_yearly_budget_scope=is_yearly_budget_scope,
         donut_labels=donut_labels,
         donut_data=donut_data,
         donut_colors=donut_colors,
@@ -1390,18 +1461,21 @@ def budgets():
     total_yearly_allocated = round(sum(b['allocated'] for b in yearly_budgets), 2)
     total_yearly_spent = round(sum(b['spent'] for b in yearly_budgets), 2)
     yearly_pct = round((total_yearly_spent / total_yearly_allocated * 100), 1) if total_yearly_allocated > 0 else 0.0
+    annualized_monthly_budget = round(total_monthly_allocated * 12.0, 2)
 
     monthly_income = round(sum(t.amount for t in actual_txns if t.txn_type == 'income' and t.date.startswith(selected_month)), 2)
     yearly_income = round(sum(t.amount for t in actual_txns if t.txn_type == 'income' and t.date.startswith(selected_year)), 2)
+    monthly_total_expenses = round(sum(t.amount for t in actual_txns if t.txn_type == 'expense' and t.date.startswith(selected_month)), 2)
+    yearly_total_expenses = round(sum(t.amount for t in actual_txns if t.txn_type == 'expense' and t.date.startswith(selected_year)), 2)
+    monthly_net_savings = round(monthly_income - monthly_total_expenses, 2)
+    yearly_net_savings = round(yearly_income - yearly_total_expenses, 2)
 
     month_set = {t.date[:7] for t in all_txns if t.date and len(t.date) >= 7}
-    month_set.add(keys['current_month_key'])
-    month_set.add(selected_month)
+    month_set.update([keys['current_month_key'], selected_month])
     available_months = [{'key': mk, 'label': _format_month_label(mk)} for mk in sorted(month_set, reverse=True)]
 
     year_set = {t.date[:4] for t in all_txns if t.date and len(t.date) >= 4}
-    year_set.add(keys['current_year_key'])
-    year_set.add(selected_year)
+    year_set.update([keys['current_year_key'], selected_year])
     available_years = sorted(year_set, reverse=True)
 
     return render_template(
@@ -1421,9 +1495,15 @@ def budgets():
         monthly_pct=monthly_pct,
         total_yearly_allocated=total_yearly_allocated,
         total_yearly_spent=total_yearly_spent,
+        total_yearly_budget_spent=total_yearly_spent,
         yearly_pct=yearly_pct,
+        annualized_monthly_budget=annualized_monthly_budget,
         monthly_income=monthly_income,
-        yearly_income=yearly_income
+        yearly_income=yearly_income,
+        monthly_total_expenses=monthly_total_expenses,
+        yearly_total_expenses=yearly_total_expenses,
+        monthly_net_savings=monthly_net_savings,
+        yearly_net_savings=yearly_net_savings
     )
 
 
@@ -1554,9 +1634,6 @@ def _build_history_monthly_rows(selected_year, actual_txns, all_txns, current_mo
 @app.route('/history')
 @login_required
 def history():
-    if not current_user.transactions:
-        seed_user_financial_profile(current_user)
-
     keys = get_period_keys()
     cutoff = keys['today_str']
     all_txns = Transaction.query.filter_by(user_id=current_user.id).order_by(Transaction.date.desc(), Transaction.id.desc()).all()
@@ -2157,11 +2234,6 @@ def _resolve_compare_months(keys):
 @app.route('/compare')
 @login_required
 def compare():
-    if not current_user.transactions:
-        seed_user_financial_profile(current_user)
-    if not current_user.investments and not current_user.goals:
-        seed_user_investments_and_goals(current_user)
-
     keys = get_period_keys()
     month_a, month_b, active_preset = _resolve_compare_months(keys)
     available_months = _get_available_month_keys(current_user.id)
@@ -2189,10 +2261,10 @@ def compare():
 @login_required
 def accounts():
     accounts_list = Account.query.filter_by(user_id=current_user.id).all()
-    total_balance = sum(a.balance for a in accounts_list)
-    bank_balance = sum(a.balance for a in accounts_list if a.account_type == 'Bank')
-    card_balance = sum(a.balance for a in accounts_list if a.account_type == PAY_CREDIT_CARD)
-    wallet_balance = sum(a.balance for a in accounts_list if a.account_type in ['Wallet', 'Cash'])
+    total_balance = round(sum(a.balance for a in accounts_list), 2)
+    bank_balance = round(sum(a.balance for a in accounts_list if a.account_type == 'Bank'), 2)
+    card_balance = round(sum(a.balance for a in accounts_list if a.account_type == PAY_CREDIT_CARD), 2)
+    wallet_balance = round(sum(a.balance for a in accounts_list if a.account_type in ['Wallet', 'Cash']), 2)
 
     return render_template(
         'accounts.html',
@@ -2322,14 +2394,28 @@ def reports():
     net_profit = round(total_income - total_expense, 2)
     operating_margin = round((net_profit / total_income * 100), 1) if total_income > 0 else 0.0
 
-    cogs_estimate = round(total_expense * 0.65, 2)
-    gross_margin = round(total_income - cogs_estimate, 2)
-    overheads_estimate = round(total_expense * 0.35, 2)
-
     cat_breakdown = {}
+    bucket_totals = {'needs': 0.0, 'wants': 0.0, 'savings': 0.0}
     for t in transactions:
         if t.txn_type == 'expense':
             cat_breakdown[t.category] = cat_breakdown.get(t.category, 0.0) + t.amount
+            bucket_totals[_classify_expense_bucket(t.category)] += t.amount
+
+    essential_expenses = round(bucket_totals['needs'], 2)
+    discretionary_expenses = round(bucket_totals['wants'], 2)
+    savings_outflows = round(bucket_totals['savings'], 2)
+    after_essential_balance = round(total_income - essential_expenses, 2)
+
+    bucket_labels = {'needs': 'Essential / Operating', 'wants': 'Discretionary / Lifestyle', 'savings': 'Savings & Goal Deposits'}
+    expense_category_rows = [
+        {
+            'name': cat_name,
+            'amount': round(amt, 2),
+            'pct': round((amt / total_expense) * 100.0, 1) if total_expense > 0 else 0.0,
+            'bucket_label': bucket_labels[_classify_expense_bucket(cat_name)]
+        }
+        for cat_name, amt in sorted(cat_breakdown.items(), key=lambda x: x[1], reverse=True)
+    ]
 
     target_budget_period = 'Yearly' if (scope['period'] == 'year' and any(b['period'] == 'Yearly' for b in live_budgets)) else 'Monthly'
     scoped_budgets = [b for b in live_budgets if b['period'] == target_budget_period] or live_budgets
@@ -2337,11 +2423,8 @@ def reports():
     report_budget_spent = round(sum(b['spent'] for b in scoped_budgets), 2)
     report_budget_remaining = round(report_budget_allocated - report_budget_spent, 2)
 
-    top_expense_cat = None
-    top_expense_amt = 0.0
-    if cat_breakdown:
-        top_expense_cat, top_expense_amt = max(cat_breakdown.items(), key=lambda x: x[1])
-        top_expense_amt = round(top_expense_amt, 2)
+    top_expense_cat = expense_category_rows[0]['name'] if expense_category_rows else None
+    top_expense_amt = expense_category_rows[0]['amount'] if expense_category_rows else 0.0
 
     if net_profit >= 0:
         verdict_part1 = (
@@ -2376,9 +2459,11 @@ def reports():
         total_expense=total_expense,
         net_profit=net_profit,
         operating_margin=operating_margin,
-        cogs_estimate=cogs_estimate,
-        gross_margin=gross_margin,
-        overheads_estimate=overheads_estimate,
+        essential_expenses=essential_expenses,
+        discretionary_expenses=discretionary_expenses,
+        savings_outflows=savings_outflows,
+        after_essential_balance=after_essential_balance,
+        expense_category_rows=expense_category_rows,
         cat_breakdown=cat_breakdown,
         report_budget_allocated=report_budget_allocated,
         report_budget_spent=report_budget_spent,
@@ -2503,15 +2588,20 @@ def _build_investment_txns_history(inv_list, user_id):
     return txns_history
 
 
+def _compute_weighted_expected_return(inv_list):
+    total_val = sum(i.current_value for i in inv_list)
+    if total_val <= 0:
+        return 0.0
+    weighted = sum(i.current_value * i.expected_annual_rate for i in inv_list) / total_val
+    return round(weighted, 2)
+
+
 def _record_portfolio_snapshot(user_id, inv_id):
     all_inv = Investment.query.filter_by(user_id=user_id).all()
     tot_val = round(sum(i.current_value for i in all_inv), 2)
     tot_inv = round(sum(i.invested_value for i in all_inv), 2)
     ret_pct = round(((tot_val - tot_inv) / tot_inv) * 100, 2) if tot_inv > 0 else 0.0
-    latest_hist = PortfolioHistory.query.filter_by(user_id=user_id).order_by(
-        PortfolioHistory.date.desc(), PortfolioHistory.id.desc()
-    ).first()
-    bench_pct = latest_hist.benchmark_return_pct if latest_hist else 12.5
+    bench_pct = _compute_weighted_expected_return(all_inv)
     ph = PortfolioHistory(
         user_id=user_id,
         investment_id=inv_id,
@@ -2525,12 +2615,48 @@ def _record_portfolio_snapshot(user_id, inv_id):
     db.session.commit()
 
 
+def _build_live_portfolio_chart_series(user_id, inv_list, total_portfolio_value, overall_return_pct):
+    if not inv_list:
+        return [], [], [], [], None, None
+
+    weighted_bench = _compute_weighted_expected_return(inv_list)
+    today_str = datetime.now().strftime('%Y-%m-%d')
+    history_records = PortfolioHistory.query.filter_by(user_id=user_id).order_by(
+        PortfolioHistory.date.asc(), PortfolioHistory.id.asc()
+    ).all()
+
+    labels = [h.date for h in history_records]
+    port_returns = [round(float(h.portfolio_return_pct or 0.0), 2) for h in history_records]
+    bench_returns = [round(float(h.benchmark_return_pct or 0.0), 2) for h in history_records]
+    values = [round(float(h.portfolio_value or 0.0), 2) for h in history_records]
+
+    if not labels:
+        labels = [today_str]
+        port_returns = [overall_return_pct]
+        bench_returns = [weighted_bench]
+        values = [total_portfolio_value]
+    elif labels[-1] == today_str:
+        port_returns[-1] = overall_return_pct
+        bench_returns[-1] = weighted_bench
+        values[-1] = total_portfolio_value
+    elif (
+        port_returns[-1] != overall_return_pct
+        or values[-1] != total_portfolio_value
+        or bench_returns[-1] != weighted_bench
+    ):
+        labels.append(today_str)
+        port_returns.append(overall_return_pct)
+        bench_returns.append(weighted_bench)
+        values.append(total_portfolio_value)
+
+    latest_bench = bench_returns[-1] if bench_returns else weighted_bench
+    alpha = round(overall_return_pct - latest_bench, 2)
+    return labels, port_returns, bench_returns, values, latest_bench, alpha
+
+
 @app.route('/investments')
 @login_required
 def investments():
-    if not current_user.investments and not current_user.goals:
-        seed_user_investments_and_goals(current_user)
-
     active_tab = request.args.get('tab', 'overview')
     inv_list = Investment.query.filter_by(user_id=current_user.id).order_by(Investment.created_at.desc()).all()
 
@@ -2542,31 +2668,15 @@ def investments():
     today_change_pct = round((today_change_value / total_portfolio_value) * 100, 2) if total_portfolio_value > 0 else 0.0
 
     allocation_breakdown = _build_allocation_breakdown(inv_list, total_portfolio_value)
-    history_records = PortfolioHistory.query.filter_by(user_id=current_user.id).order_by(PortfolioHistory.date.asc()).all()
-    if not history_records:
-        history_records = [
-            PortfolioHistory(
-                user_id=current_user.id,
-                date=datetime.now().strftime('%Y-%m-%d'),
-                invested_total=total_invested,
-                portfolio_value=total_portfolio_value,
-                portfolio_return_pct=overall_return_pct,
-                benchmark_return_pct=12.5
-            )
-        ]
-
-    chart_labels = [h.date for h in history_records]
-    chart_portfolio_returns = [h.portfolio_return_pct for h in history_records]
-    chart_benchmark_returns = [h.benchmark_return_pct for h in history_records]
-    chart_values = [h.portfolio_value for h in history_records]
+    chart_labels, chart_portfolio_returns, chart_benchmark_returns, chart_values, latest_bench, portfolio_alpha = (
+        _build_live_portfolio_chart_series(current_user.id, inv_list, total_portfolio_value, overall_return_pct)
+    )
 
     top_holdings = sorted(inv_list, key=lambda x: x.current_value, reverse=True)[:5]
     all_user_goals = Goal.query.filter_by(user_id=current_user.id).order_by(Goal.target_date.asc()).all()
     user_goals = all_user_goals[:4]
-    risk_profile = _determine_risk_profile(allocation_breakdown)
+    risk_profile = _determine_risk_profile(allocation_breakdown) if inv_list else 'Not Set'
 
-    latest_bench = chart_benchmark_returns[-1] if chart_benchmark_returns else 12.0
-    portfolio_alpha = round(overall_return_pct - latest_bench, 2)
     top_gainer = max(inv_list, key=lambda x: x.return_pct) if inv_list else None
     top_laggard = min(inv_list, key=lambda x: x.return_pct) if inv_list else None
     txns_history = _build_investment_txns_history(inv_list, current_user.id)
@@ -2592,6 +2702,7 @@ def investments():
         active_page='investments',
         active_tab=active_tab,
         investments=inv_list,
+        has_perf_history=bool(inv_list and chart_labels),
         total_portfolio_value=total_portfolio_value,
         total_invested=total_invested,
         overall_return=overall_return,
@@ -2609,6 +2720,7 @@ def investments():
         chart_portfolio_returns=chart_portfolio_returns,
         chart_benchmark_returns=chart_benchmark_returns,
         chart_values=chart_values,
+        latest_bench=latest_bench,
         risk_profile=risk_profile,
         portfolio_alpha=portfolio_alpha,
         top_gainer=top_gainer,
@@ -2775,9 +2887,6 @@ def export_investments_csv():
 @app.route('/goals')
 @login_required
 def goals():
-    if not current_user.goals and not current_user.investments:
-        seed_user_investments_and_goals(current_user)
-
     user_goals = Goal.query.filter_by(user_id=current_user.id).order_by(Goal.target_date.asc()).all()
     for g in user_goals:
         new_status = g.computed_status
@@ -3150,7 +3259,7 @@ def _score_savings_rate_pts(m_in, savings_rate, max_pts=50, mid_pts=38):
 def _score_budget_discipline(user, month_key, keys):
     monthly_budgets = [b for b in user.budgets if b.period == 'Monthly']
     if not monthly_budgets:
-        return 12, 0, 0, [], "No monthly budgets set yet — create budgets to unlock up to 30 pts."
+        return 0, 0, 0, [], "No monthly budgets set yet — create budgets to unlock up to 30 pts."
     under_count = 0
     over_names = []
     for b in monthly_budgets:
@@ -3460,6 +3569,11 @@ def _score_monthly_flow_delta(m_in, m_out):
     return -30
 
 
+def _user_has_financial_activity(user, cutoff):
+    has_txn = any(t.date and t.date <= cutoff for t in user.transactions)
+    return bool(has_txn or user.accounts or user.budgets or user.investments or user.goals)
+
+
 def _build_cibil_history(user, keys, base_score_without_flow, active_score):
     cutoff = keys['today_str']
     monthly_in = {}
@@ -3477,14 +3591,19 @@ def _build_cibil_history(user, keys, base_score_without_flow, active_score):
     raw_scores = []
     for m in get_last_6_months():
         mk = m['key']
+        m_in = monthly_in.get(mk, 0.0)
+        m_out = monthly_out.get(mk, 0.0)
+        if m_in <= 0 and m_out <= 0:
+            continue
         labels.append(m['label'])
-        m_flow = _score_monthly_flow_delta(monthly_in.get(mk, 0.0), monthly_out.get(mk, 0.0))
+        m_flow = _score_monthly_flow_delta(m_in, m_out)
         raw_scores.append(max(300, min(900, int(round(base_score_without_flow + m_flow)))))
 
-    offset = active_score - raw_scores[-1] if raw_scores else 0
+    if not raw_scores:
+        return [], []
+    offset = active_score - raw_scores[-1]
     history = [max(300, min(900, int(round(v + offset)))) for v in raw_scores]
-    if history:
-        history[-1] = active_score
+    history[-1] = active_score
     return labels, history
 
 
@@ -3504,14 +3623,39 @@ def _build_cibil_tips(cc_count, utilization_pct, buffer_months):
 def _compute_cibil_score(user, saving_data=None, keys=None):
     keys = keys or get_period_keys()
     saving_data = saving_data or _compute_saving_score(user, keys)
-    avg_monthly_exp = _get_avg_monthly_expense(user, keys)
+    is_override = (user.cibil_override is not None and 300 <= user.cibil_override <= 900)
+    has_activity = _user_has_financial_activity(user, keys['today_str'])
 
+    if not has_activity and not is_override:
+        return {
+            'has_data': False,
+            'score': None,
+            'estimated_score': None,
+            'is_override': False,
+            'cibil_override': None,
+            'band_label': 'No Data Yet',
+            'band_class': 'score-fair',
+            'band_color': '#64748b',
+            'utilization_pct': 0.0,
+            'cc_used': 0.0,
+            'cc_count': 0,
+            'buffer_months': 0.0,
+            'total_reserves': 0.0,
+            'factors': [],
+            'labels': [],
+            'history': [],
+            'tips': [
+                'Add an account or log your first transactions so FinAxis can estimate your credit health from real data.',
+                'Already know your actual CIBIL score? Enter it directly above to track it here.'
+            ]
+        }
+
+    avg_monthly_exp = _get_avg_monthly_expense(user, keys)
     cc_adj, utilization_pct, cc_used, cc_count, cc_detail = _score_cibil_credit_card(user, saving_data['monthly_income'])
     budget_adj, disc_adj, disc_detail = _score_cibil_discipline(saving_data)
     buf_adj, buffer_months, total_reserves, buf_detail = _score_cibil_buffer(user, avg_monthly_exp)
 
     estimated_score = max(300, min(900, int(round(680 + cc_adj + disc_adj + buf_adj))))
-    is_override = (user.cibil_override is not None and 300 <= user.cibil_override <= 900)
     active_score = int(user.cibil_override) if is_override else estimated_score
     band_label, band_class, band_color = _classify_cibil_band(active_score)
 
@@ -3521,6 +3665,7 @@ def _compute_cibil_score(user, saving_data=None, keys=None):
     credit_tips = _build_cibil_tips(cc_count, utilization_pct, buffer_months)
 
     return {
+        'has_data': True,
         'score': active_score,
         'estimated_score': estimated_score,
         'is_override': is_override,
@@ -3572,6 +3717,8 @@ def _score_overall_goal_pillar(goals_list):
 
 
 def _score_overall_credit_pillar(cibil):
+    if not cibil.get('has_data') or cibil.get('score') is None:
+        return 0
     cibil_norm = max(0.0, min(1.0, (cibil['score'] - 300.0) / 600.0))
     if cibil['buffer_months'] >= 3.0:
         buf_sub = 4
@@ -3642,29 +3789,35 @@ def _compute_overall_financial_health_score(user, saving=None, investment=None, 
     cibil = cibil or _compute_cibil_score(user, saving, keys)
 
     sr = saving['savings_rate']
+    has_activity = _user_has_financial_activity(user, keys['today_str'])
     p_savings = _score_savings_rate_pts(saving['monthly_income'], sr, max_pts=30, mid_pts=22)
 
     b_total = saving['budgets_total']
     b_under = saving['budgets_under']
-    p_budget = max(0, min(25, int(round((b_under / b_total) * 25.0)) if b_total > 0 else 8))
+    p_budget = max(0, min(25, int(round((b_under / b_total) * 25.0)))) if b_total > 0 else 0
     p_invest = max(0, min(20, int(round(investment['score'] * 0.20))))
     p_goals = _score_overall_goal_pillar(list(user.goals))
     p_credit = _score_overall_credit_pillar(cibil)
 
     overall_score = max(0, min(100, p_savings + p_budget + p_invest + p_goals + p_credit))
-    grade, status_label, color_class = _classify_overall_grade(overall_score)
+    if has_activity:
+        grade, status_label, color_class = _classify_overall_grade(overall_score)
+    else:
+        grade, status_label, color_class = 'N/A', 'No Data Yet', 'score-fair'
 
     budget_detail = f"{b_under}/{b_total} monthly budgets within limit" if b_total else "No monthly budgets set yet"
+    credit_detail = f"CIBIL {cibil['score']} • {cibil['buffer_months']} mos reserve" if cibil.get('has_data') else "No credit or account data yet"
     pillars = [
         {'name': 'Savings Rate', 'points': p_savings, 'max_points': 30, 'pct': round((p_savings / 30.0) * 100, 1), 'detail': f"{sr}% saved in {saving['month_label']}"},
         {'name': 'Budget Control', 'points': p_budget, 'max_points': 25, 'pct': round((p_budget / 25.0) * 100, 1), 'detail': budget_detail},
         {'name': 'Investment Readiness', 'points': p_invest, 'max_points': 20, 'pct': round((p_invest / 20.0) * 100, 1), 'detail': f"{investment['distinct_classes']} asset classes • Score {investment['score']}/100"},
         {'name': 'Goal Momentum', 'points': p_goals, 'max_points': 15, 'pct': round((p_goals / 15.0) * 100, 1), 'detail': f"{saving['goals_on_track']}/{saving['goals_total']} goals on track"},
-        {'name': 'Credit & Stability', 'points': p_credit, 'max_points': 10, 'pct': round((p_credit / 10.0) * 100, 1), 'detail': f"CIBIL {cibil['score']} • {cibil['buffer_months']} mos reserve"}
+        {'name': 'Credit & Stability', 'points': p_credit, 'max_points': 10, 'pct': round((p_credit / 10.0) * 100, 1), 'detail': credit_detail}
     ]
     top_actions = _build_overall_top_actions(p_savings, p_budget, p_invest, p_goals, p_credit, sr)
 
     return {
+        'has_data': has_activity,
         'score': overall_score,
         'grade': grade,
         'status_label': status_label,
@@ -3777,7 +3930,7 @@ def _flash_budget_threshold_alerts(user_id, category):
     pref_budget = True if (user is None or user.alert_budget_enabled is None) else bool(user.alert_budget_enabled)
     matched = BudgetCategory.query.filter(
         BudgetCategory.user_id == user_id,
-        func.lower(BudgetCategory.name) == category.strip().lower()
+        func.trim(func.lower(BudgetCategory.name)) == category.strip().lower()
     ).all()
     notif_changed = False
     for b in matched:
@@ -4402,8 +4555,6 @@ def _sync_user_notifications(user):
 @app.route('/insights')
 @login_required
 def insights():
-    if not current_user.budgets and not current_user.transactions:
-        seed_user_financial_profile(current_user)
     patterns = _analyze_spending_patterns(current_user)
     budget_recs = _generate_budget_recommendations(current_user, patterns)
     return render_template(
@@ -4562,8 +4713,6 @@ def clear_read_notifications():
 @app.route('/health')
 @login_required
 def health():
-    if not current_user.budgets and not current_user.transactions:
-        seed_user_financial_profile(current_user)
     profile = _compute_financial_health_profile(current_user)
     return render_template(
         'health.html',
@@ -5115,7 +5264,6 @@ def register():
         )
         db.session.add(new_user)
         db.session.commit()
-        seed_user_financial_profile(new_user)
 
         flash('Your FinAxis account has been registered successfully! You may now sign in.', 'success')
         return redirect(url_for('login'))

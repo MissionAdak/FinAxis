@@ -28,7 +28,7 @@
     </div>
   </div>
 
-  <div class="notif-filter-bar" role="navigation" aria-label="Filter notifications">
+  <nav class="notif-filter-bar" aria-label="Filter notifications">
     <a href="{{ url_for('notifications', filter='all') }}" class="notif-filter-pill {% if active_filter == 'all' %}active{% endif %}">
       All <span class="pill-count font-mono">{{ counts.all }}</span>
     </a>
@@ -50,7 +50,7 @@
     <a href="{{ url_for('notifications', filter='investment') }}" class="notif-filter-pill {% if active_filter == 'investment' %}active{% endif %}">
       Investments <span class="pill-count font-mono">{{ counts.investment }}</span>
     </a>
-  </div>
+  </nav>
 
   <div class="notif-center-list">
     {% for n in notifications %}

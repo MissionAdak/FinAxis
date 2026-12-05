@@ -5322,6 +5322,7 @@ a:hover {
   border-radius: 10px;
   padding: 3px;
   gap: 3px;
+  margin: 0;
 }
 .calc-mode-btn {
   border: none;
@@ -5332,7 +5333,7 @@ a:hover {
   padding: 6px 12px;
   border-radius: 7px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 .calc-mode-btn.active {
   background: var(--primary);
@@ -5384,7 +5385,7 @@ a:hover {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .preset-chip:hover {
   border-color: var(--primary);
@@ -5849,15 +5850,15 @@ a:hover {
   background: var(--primary-subtle);
   flex-shrink: 0;
 }
-.overall-score-circle.score-excellent  { border-color: #10b981; background: rgba(16, 185, 129, 0.12); color: #047857; }
-.overall-score-circle.score-good       { border-color: #2563eb; background: rgba(37, 99, 235, 0.12); color: #1d4ed8; }
-.overall-score-circle.score-fair       { border-color: #f59e0b; background: rgba(245, 158, 11, 0.14); color: #b45309; }
-.overall-score-circle.score-needs-work { border-color: #ef4444; background: rgba(239, 68, 68, 0.12); color: #b91c1c; }
+.overall-score-circle.score-excellent  { border-color: #10b981; background: #ecfdf5; color: #065f46; }
+.overall-score-circle.score-good       { border-color: #2563eb; background: #eff6ff; color: #1e40af; }
+.overall-score-circle.score-fair       { border-color: #f59e0b; background: #fffbeb; color: #92400e; }
+.overall-score-circle.score-needs-work { border-color: #ef4444; background: #fef2f2; color: #991b1b; }
 
-[data-theme="dark"] .overall-score-circle.score-excellent  { color: #6ee7b7; }
-[data-theme="dark"] .overall-score-circle.score-good       { color: #93c5fd; }
-[data-theme="dark"] .overall-score-circle.score-fair       { color: #fcd34d; }
-[data-theme="dark"] .overall-score-circle.score-needs-work { color: #fca5a5; }
+[data-theme="dark"] .overall-score-circle.score-excellent  { background: #064e3b; color: #a7f3d0; }
+[data-theme="dark"] .overall-score-circle.score-good       { background: #1e3a8a; color: #bfdbfe; }
+[data-theme="dark"] .overall-score-circle.score-fair       { background: #78350f; color: #fde68a; }
+[data-theme="dark"] .overall-score-circle.score-needs-work { background: #7f1d1d; color: #fecaca; }
 
 .overall-score-num { font-size: 32px; font-weight: 800; line-height: 1; }
 .overall-score-max { font-size: 12px; font-weight: 600; opacity: 0.78; margin-top: 2px; }
@@ -6201,7 +6202,7 @@ a:hover {
   font-size: 12.5px;
   font-weight: 600;
   text-decoration: none !important;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .notif-filter-pill:hover {
   border-color: var(--primary);

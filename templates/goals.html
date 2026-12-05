@@ -619,7 +619,63 @@
   }
 
   function escapePlannerHtml(str) {
-    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(str || '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;');
+  }
+
+  function computeSipMonthly(remaining, months, compareRate, simpleMonthly) {
+    var r = (compareRate / 100) / 12;
+    if (remaining <= 0 || r <= 0 || months <= 1) {
+      return simpleMonthly;
+    }
+    var fvFactor = (Math.pow(1 + r, months) - 1) / r;
+    return fvFactor > 0 ? Math.round((remaining / fvFactor) * 100) / 100 : simpleMonthly;
+  }
+
+  function renderGoalPlannerSummary(total, initial, months, remaining, simpleMonthly) {
+    var remEl = document.getElementById('gp-out-remaining');
+    var formulaEl = document.getElementById('gp-out-formula');
+    var moEl = document.getElementById('gp-out-monthly');
+    var moSubEl = document.getElementById('gp-out-months-sub');
+
+    if (remEl) remEl.textContent = formatClientMoney(remaining);
+    if (formulaEl) formulaEl.textContent = formatClientMoney(total) + ' − ' + formatClientMoney(initial);
+    if (moEl) moEl.textContent = formatClientMoney(simpleMonthly) + ' / month';
+    if (moSubEl) moSubEl.textContent = 'for ' + months + (months === 1 ? ' month' : ' months');
+  }
+
+  function renderGoalPlannerInvestTip(remaining, compareRate, sipMonthly, interestWork) {
+    var investTextEl = document.getElementById('gp-invest-text');
+    if (!investTextEl) return;
+    if (remaining <= 0) {
+      investTextEl.innerHTML = 'You already have enough saved to cover this goal immediately!';
+      return;
+    }
+    investTextEl.innerHTML = 'At <strong>' + compareRate + '% p.a.</strong>, you only need <strong>' + formatClientMoney(sipMonthly) + '/mo</strong> via SIP — investment returns earn <strong>' + formatClientMoney(interestWork) + '</strong> of the target for you!';
+  }
+
+  function renderGoalPlannerAffordability(card, remaining, effectiveMonthly) {
+    var affordEl = document.getElementById('gp-afford-banner');
+    if (!affordEl) return;
+    if (remaining <= 0) {
+      affordEl.className = 'gp-afford-banner afford-good';
+      affordEl.innerHTML = '<strong>Ready to buy!</strong> Your initial contribution already meets the target.';
+      return;
+    }
+    var userSavings = Number.parseFloat(card.dataset.monthlySavings || '0') || 0;
+    if (userSavings > 0 && effectiveMonthly <= userSavings) {
+      affordEl.className = 'gp-afford-banner afford-good';
+      affordEl.innerHTML = '<strong>&#10003; Fits comfortably</strong> in your current <strong>' + formatClientMoney(userSavings) + '/mo</strong> savings!';
+      return;
+    }
+    var topCat = escapePlannerHtml(card.dataset.topCategory || 'your top spending category');
+    var compareUrl = card.dataset.compareUrl || '/compare';
+    var gap = Math.round(Math.max(effectiveMonthly - Math.max(userSavings, 0), 0) * 100) / 100;
+    affordEl.className = 'gp-afford-banner afford-warn';
+    affordEl.innerHTML = '<strong>Stretch goal:</strong> Trim <strong>' + formatClientMoney(gap) + '/mo</strong> from <strong>' + topCat + '</strong> on <a href="' + compareUrl + '">Compare &amp; Save</a> to hit this target on time.';
   }
 
   function recalcGoalPlanner() {
@@ -633,57 +689,16 @@
 
     var remaining = Math.max(0, Math.round((total - initial) * 100) / 100);
     var simpleMonthly = Math.round((remaining / months) * 100) / 100;
-
-    var remEl = document.getElementById('gp-out-remaining');
-    var formulaEl = document.getElementById('gp-out-formula');
-    var moEl = document.getElementById('gp-out-monthly');
-    var moSubEl = document.getElementById('gp-out-months-sub');
-
-    if (remEl) remEl.textContent = formatClientMoney(remaining);
-    if (formulaEl) formulaEl.textContent = formatClientMoney(total) + ' − ' + formatClientMoney(initial);
-    if (moEl) moEl.textContent = formatClientMoney(simpleMonthly) + ' / month';
-    if (moSubEl) moSubEl.textContent = 'for ' + months + (months === 1 ? ' month' : ' months');
+    renderGoalPlannerSummary(total, initial, months, remaining, simpleMonthly);
 
     var compareRate = userRate > 0 ? userRate : 12;
-    var r = (compareRate / 100) / 12;
-    var sipMonthly = simpleMonthly;
-    if (remaining > 0 && r > 0 && months > 1) {
-      var fvFactor = (Math.pow(1 + r, months) - 1) / r;
-      if (fvFactor > 0) {
-        sipMonthly = Math.round((remaining / fvFactor) * 100) / 100;
-      }
-    }
+    var sipMonthly = computeSipMonthly(remaining, months, compareRate, simpleMonthly);
     var totalYouPutIn = Math.round((sipMonthly * months) * 100) / 100;
     var interestWork = Math.max(0, Math.round((remaining - totalYouPutIn) * 100) / 100);
-
-    var investTextEl = document.getElementById('gp-invest-text');
-    if (investTextEl) {
-      if (remaining <= 0) {
-        investTextEl.innerHTML = 'You already have enough saved to cover this goal immediately!';
-      } else {
-        investTextEl.innerHTML = 'At <strong>' + compareRate + '% p.a.</strong>, you only need <strong>' + formatClientMoney(sipMonthly) + '/mo</strong> via SIP — investment returns earn <strong>' + formatClientMoney(interestWork) + '</strong> of the target for you!';
-      }
-    }
+    renderGoalPlannerInvestTip(remaining, compareRate, sipMonthly, interestWork);
 
     var effectiveMonthly = userRate > 0 ? sipMonthly : simpleMonthly;
-    var userSavings = Number.parseFloat(card.dataset.monthlySavings || '0') || 0;
-    var topCat = escapePlannerHtml(card.dataset.topCategory || 'your top spending category');
-    var compareUrl = card.dataset.compareUrl || '/compare';
-    var affordEl = document.getElementById('gp-afford-banner');
-
-    if (affordEl) {
-      if (remaining <= 0) {
-        affordEl.className = 'gp-afford-banner afford-good';
-        affordEl.innerHTML = '<strong>Ready to buy!</strong> Your initial contribution already meets the target.';
-      } else if (userSavings > 0 && effectiveMonthly <= userSavings) {
-        affordEl.className = 'gp-afford-banner afford-good';
-        affordEl.innerHTML = '<strong>&#10003; Fits comfortably</strong> in your current <strong>' + formatClientMoney(userSavings) + '/mo</strong> savings!';
-      } else {
-        var gap = Math.round(Math.max(effectiveMonthly - Math.max(userSavings, 0), 0) * 100) / 100;
-        affordEl.className = 'gp-afford-banner afford-warn';
-        affordEl.innerHTML = '<strong>Stretch goal:</strong> Trim <strong>' + formatClientMoney(gap) + '/mo</strong> from <strong>' + topCat + '</strong> on <a href="' + compareUrl + '">Compare &amp; Save</a> to hit this target on time.';
-      }
-    }
+    renderGoalPlannerAffordability(card, remaining, effectiveMonthly);
   }
 
   function createPlannedGoalNow() {
