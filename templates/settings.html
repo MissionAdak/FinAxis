@@ -156,6 +156,41 @@
 
           <button type="submit" class="btn-primary" style="margin-top: 10px;">Save Profile Changes</button>
         </form>
+
+        <section class="fx-sync-card" aria-label="Cached FX Exchange Rates">
+          <div class="fx-sync-header">
+            <div>
+              <h3 class="fx-sync-title">Cached FX Exchange Rates (Zero-API-Key)</h3>
+              <p class="pane-subtitle" style="margin-bottom:0;">
+                Base: <strong>1 {{ currency_code }}</strong> &bull; Last synced: <span class="font-mono">{{ fx_last_updated }}</span>
+              </p>
+            </div>
+            <form method="POST" action="{{ url_for('sync_fx_rates') }}" style="display:inline;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button type="submit" class="btn-secondary">Sync Live FX Rates</button>
+            </form>
+          </div>
+          <div class="table-responsive" style="max-height: 260px; overflow-y: auto; margin-top: 12px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Currency</th>
+                  <th class="text-right">1 {{ currency_code }} =</th>
+                  <th class="text-right">1 USD =</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for fx in fx_items %}
+                  <tr>
+                    <td><strong>{{ fx.code }}</strong> <span class="text-xs text-muted">({{ fx.symbol }}) {{ fx.name }}</span></td>
+                    <td class="text-right font-mono font-bold">{{ fx.symbol }} {{ fx.per_user_currency }}</td>
+                    <td class="text-right font-mono text-muted">{{ fx.symbol }} {{ fx.rate_from_usd }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
       </div>
 
       <div id="settings-pane-security" class="settings-pane {% if active_tab == 'security' %}active{% endif %}">

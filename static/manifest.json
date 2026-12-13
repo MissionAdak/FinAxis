@@ -1,0 +1,24 @@
+{
+  "name": "FinAxis — Simple Money Tracker",
+  "short_name": "FinAxis",
+  "description": "Personal and business financial planning, budgets, recurring bills, loans, investments, and tax estimator.",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1a56db",
+  "icons": [
+    {
+      "src": "/static/images/finaxis-icon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/images/finaxis-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

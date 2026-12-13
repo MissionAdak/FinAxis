@@ -1,0 +1,293 @@
+{% extends "base_app.html" %}
+
+{% block title %}Tax &amp; GST Estimator — FinAxis{% endblock %}
+
+{% block content %}
+<div class="module-page-container">
+  <div class="page-header-row">
+    <div>
+      <h2 class="page-title">
+        {% if is_business %}Business GST Estimator{% else %}Income Tax Estimator (FY 2026–27){% endif %}
+      </h2>
+      <p class="page-subtitle">
+        {% if is_business %}
+          Calculated live from your recorded sales and ITC-eligible business expenses (transfers excluded).
+        {% else %}
+          Compare New Tax Regime vs. Old Tax Regime side-by-side using your real YTD income and custom deductions.
+        {% endif %}
+      </p>
+    </div>
+    <div class="page-actions">
+      {% if is_business %}
+        <a href="{{ url_for('export_gst_csv', gst_rate=gst_report.gst_rate|int) }}" class="btn-action-primary" style="text-decoration:none;">Export GST CSV</a>
+      {% else %}
+        <a href="{{ url_for('reports', period='year') }}" class="btn-secondary">View Yearly Report</a>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if is_business %}
+    <div class="tax-slab-bar">
+      <span class="field-label" style="margin-bottom:0;">Select GST Slab:</span>
+      <nav class="period-toggle-pill" aria-label="Select GST slab rate">
+        {% for rate in valid_gst_rates %}
+          <a href="{{ url_for('tax_estimator', gst_rate=rate|int) }}" class="period-pill-btn {% if gst_report.gst_rate == rate %}active{% endif %}">{{ rate|int }}% GST</a>
+        {% endfor %}
+      </nav>
+    </div>
+
+    <div class="m4-kpi-grid-4">
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">YTD Output GST ({{ gst_report.gst_rate|int }}%)</span>
+          <span class="kpi-icon-pill icon-inflow">O</span>
+        </div>
+        <div class="kpi-figure text-blue font-mono">{{ format_money(gst_report.yearly.output_gst) }}</div>
+        <div class="kpi-sub"><span>On {{ format_money(gst_report.yearly.sales) }} sales in {{ gst_report.current_year }}</span></div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">Estimated Input Tax Credit</span>
+          <span class="kpi-icon-pill icon-budget">I</span>
+        </div>
+        <div class="kpi-figure text-green font-mono">{{ format_money(gst_report.yearly.input_itc) }}</div>
+        <div class="kpi-sub"><span>On {{ format_money(gst_report.yearly.itc_eligible_expenses) }} eligible purchases</span></div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">YTD Net GST Payable</span>
+          <span class="kpi-icon-pill icon-outflow">N</span>
+        </div>
+        <div class="kpi-figure {% if gst_report.yearly.net_payable > 0 %}text-danger{% else %}text-green{% endif %} font-mono">{{ format_money(gst_report.yearly.net_payable) }}</div>
+        <div class="kpi-sub">
+          {% if gst_report.yearly.itc_credit > 0 %}
+            <span>Carry-forward ITC: {{ format_money(gst_report.yearly.itc_credit) }}</span>
+          {% else %}
+            <span>Output GST minus eligible ITC</span>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">{{ gst_report.current_month_label }} Net GST</span>
+          <span class="kpi-icon-pill icon-budget">M</span>
+        </div>
+        <div class="kpi-figure font-mono">{{ format_money(gst_report.monthly.net_payable) }}</div>
+        <div class="kpi-sub"><span>Output: {{ format_money(gst_report.monthly.output_gst) }} &bull; ITC: {{ format_money(gst_report.monthly.input_itc) }}</span></div>
+      </div>
+    </div>
+
+    <section class="table-card m4-section-spacer">
+      <div class="table-card-header">
+        <div>
+          <h3 class="table-card-title">Monthly GST Breakdown ({{ gst_report.current_year }})</h3>
+          <p class="chart-subtitle">Payroll, wages, and statutory tax entries are excluded from Input Tax Credit automatically</p>
+        </div>
+        <span class="table-card-badge">{{ gst_report.gst_rate|int }}% Slab</span>
+      </div>
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Month</th>
+              <th class="text-right">Recorded Sales</th>
+              <th class="text-right">ITC-Eligible Expenses</th>
+              <th class="text-right">Output GST</th>
+              <th class="text-right">Input Tax Credit</th>
+              <th class="text-right">Net GST Payable</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in gst_report.monthly_rows %}
+              <tr>
+                <td><strong>{{ row.month_label }}</strong></td>
+                <td class="text-right font-mono">{{ format_money(row.sales) }}</td>
+                <td class="text-right font-mono">{{ format_money(row.itc_eligible_expenses) }}</td>
+                <td class="text-right font-mono text-blue">{{ format_money(row.output_gst) }}</td>
+                <td class="text-right font-mono text-green">{{ format_money(row.input_itc) }}</td>
+                <td class="text-right font-mono font-bold {% if row.net_payable > 0 %}text-danger{% else %}text-green{% endif %}">{{ format_money(row.net_payable) }}</td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="6" class="empty-table-state">No sales or business expenses logged in {{ gst_report.current_year }} yet.</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  {% else %}
+    <div class="m4-two-col-layout">
+      <section class="chart-card">
+        <div class="chart-header">
+          <div>
+            <h3 class="chart-title">Tax Inputs &amp; Deductions (What-If Calculator)</h3>
+            <p class="chart-subtitle">Pre-filled with your real {{ current_year }} YTD income ({{ format_money(ytd_income) }})</p>
+          </div>
+        </div>
+
+        <form method="GET" action="{{ url_for('tax_estimator') }}" class="m4-form-stack">
+          <div class="field-row-grid">
+            <div class="field-group">
+              <label for="tax-gross" class="field-label">Annual Gross Income ({{ currency_symbol }})</label>
+              <input type="number" step="100" min="0" id="tax-gross" name="gross_income" class="field-input font-mono" value="{{ personal_tax.gross_income }}" />
+            </div>
+            <div class="field-group">
+              <label for="tax-80c" class="field-label">Section 80C (Max 1,50,000)</label>
+              <input type="number" step="100" min="0" max="150000" id="tax-80c" name="ded_80c" class="field-input font-mono" value="{{ personal_tax.ded_80c }}" />
+            </div>
+          </div>
+
+          <div class="field-row-grid">
+            <div class="field-group">
+              <label for="tax-80d" class="field-label">Section 80D (Health Insurance)</label>
+              <input type="number" step="100" min="0" max="100000" id="tax-80d" name="ded_80d" class="field-input font-mono" value="{{ personal_tax.ded_80d }}" />
+            </div>
+            <div class="field-group">
+              <label for="tax-hra" class="field-label">HRA / Home Loan Interest</label>
+              <input type="number" step="100" min="0" id="tax-hra" name="ded_hra_loan" class="field-input font-mono" value="{{ personal_tax.ded_hra_loan }}" />
+            </div>
+          </div>
+
+          <div>
+            <button type="submit" class="btn-action-primary">Compare Tax Regimes</button>
+          </div>
+        </form>
+
+        <div class="tax-winner-banner">
+          <span class="kpi-badge badge-success">Recommended</span>
+          <span>
+            <strong>{{ personal_tax.recommended }}</strong>
+            {% if personal_tax.tax_savings > 0 %}
+              saves you <strong class="font-mono text-green">{{ format_money(personal_tax.tax_savings) }}</strong> in annual tax!
+            {% else %}
+              results in the exact same estimated tax liability ({{ format_money(personal_tax.new.total_tax) }}).
+            {% endif %}
+          </span>
+        </div>
+      </section>
+
+      <section class="chart-card">
+        <div class="chart-header">
+          <div>
+            <h3 class="chart-title">New Regime vs. Old Regime Tax Comparison</h3>
+            <p class="chart-subtitle">Includes Standard Deduction, Section 87A Rebate &amp; 4% Health &amp; Education Cess</p>
+          </div>
+        </div>
+        <div class="line-chart-container" style="height:260px;">
+          <canvas
+            id="taxRegimeChart"
+            data-labels="{{ ['New Regime (FY 26-27)', 'Old Regime']|tojson|forceescape }}"
+            data-values="{{ [personal_tax.new.total_tax, personal_tax.old.total_tax]|tojson|forceescape }}"
+            data-currency="{{ currency_symbol }}"
+          ></canvas>
+        </div>
+      </section>
+    </div>
+
+    <section class="table-card m4-section-spacer">
+      <div class="table-card-header">
+        <div>
+          <h3 class="table-card-title">Side-by-Side Regime Breakdown</h3>
+          <p class="chart-subtitle">Educational tax calculation based on FY 2026–27 slabs</p>
+        </div>
+      </div>
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Component</th>
+              <th class="text-right">New Tax Regime</th>
+              <th class="text-right">Old Tax Regime</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Annual Gross Income</td>
+              <td class="text-right font-mono">{{ format_money(personal_tax.gross_income) }}</td>
+              <td class="text-right font-mono">{{ format_money(personal_tax.gross_income) }}</td>
+            </tr>
+            <tr>
+              <td>Total Deductions (Std + 80C / 80D / HRA)</td>
+              <td class="text-right font-mono text-green">-{{ format_money(personal_tax.new.total_deductions) }}</td>
+              <td class="text-right font-mono text-green">-{{ format_money(personal_tax.old.total_deductions) }}</td>
+            </tr>
+            <tr>
+              <td><strong>Taxable Income</strong></td>
+              <td class="text-right font-mono font-bold">{{ format_money(personal_tax.new.taxable_income) }}</td>
+              <td class="text-right font-mono font-bold">{{ format_money(personal_tax.old.taxable_income) }}</td>
+            </tr>
+            <tr>
+              <td>Slab Tax (Before Rebate)</td>
+              <td class="text-right font-mono">{{ format_money(personal_tax.new.slab_tax) }}</td>
+              <td class="text-right font-mono">{{ format_money(personal_tax.old.slab_tax) }}</td>
+            </tr>
+            <tr>
+              <td>Section 87A Rebate</td>
+              <td class="text-right font-mono text-green">-{{ format_money(personal_tax.new.rebate) }}</td>
+              <td class="text-right font-mono text-green">-{{ format_money(personal_tax.old.rebate) }}</td>
+            </tr>
+            <tr>
+              <td>Health &amp; Education Cess (4%)</td>
+              <td class="text-right font-mono">{{ format_money(personal_tax.new.cess) }}</td>
+              <td class="text-right font-mono">{{ format_money(personal_tax.old.cess) }}</td>
+            </tr>
+            <tr>
+              <td><strong>Total Estimated Tax Payable</strong></td>
+              <td class="text-right font-mono font-bold text-blue">{{ format_money(personal_tax.new.total_tax) }} ({{ personal_tax.new.effective_rate }}%)</td>
+              <td class="text-right font-mono font-bold text-blue">{{ format_money(personal_tax.old.total_tax) }} ({{ personal_tax.old.effective_rate }}%)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener('DOMContentLoaded', function() {
+    var el = document.getElementById('taxRegimeChart');
+    if (!el || typeof Chart === 'undefined') return;
+    var isDark = document.documentElement.dataset.theme === 'dark';
+    var gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+    var textColor = isDark ? '#94a3b8' : '#64748b';
+    var sym = el.dataset.currency || '$';
+
+    new Chart(el, {
+      type: 'bar',
+      data: {
+        labels: JSON.parse(el.dataset.labels || '[]'),
+        datasets: [{
+          label: 'Total Tax Payable',
+          data: JSON.parse(el.dataset.values || '[]'),
+          backgroundColor: ['#10b981', '#2563eb'],
+          borderRadius: 8,
+          maxBarThickness: 64
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: textColor } },
+          y: {
+            beginAtZero: true,
+            grid: { color: gridColor },
+            ticks: {
+              color: textColor,
+              callback: function(v) { return sym + Number(v).toLocaleString(); }
+            }
+          }
+        }
+      }
+    });
+  });
+</script>
+{% endblock %}

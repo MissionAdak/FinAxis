@@ -6,8 +6,11 @@ import json
 import math
 import calendar
 import secrets
+import smtplib
+from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlparse
+from urllib.parse import urlparse, quote
+import urllib.request
 from itsdangerous import URLSafeTimedSerializer, SignatureExpired, BadTimeSignature
 from flask import Flask, render_template, redirect, url_for, request, flash, session, Response
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
@@ -2503,10 +2506,61 @@ def categories():
     )
 
 
+def _build_weekly_digest(user, all_txns):
+    today_dt = datetime.now().date()
+    start_dt = today_dt - timedelta(days=6)
+    start_str = start_dt.strftime('%Y-%m-%d')
+    today_str = today_dt.strftime('%Y-%m-%d')
+    soon_7_str = (today_dt + timedelta(days=7)).strftime('%Y-%m-%d')
+
+    week_txns = [
+        t for t in all_txns
+        if t.txn_type in REGULAR_TXN_TYPES and t.date and start_str <= t.date <= today_str
+    ]
+    w_in = round(sum(t.amount for t in week_txns if t.txn_type == 'income'), 2)
+    w_out = round(sum(t.amount for t in week_txns if t.txn_type == 'expense'), 2)
+    w_net = round(w_in - w_out, 2)
+
+    cat_totals = {}
+    for t in week_txns:
+        if t.txn_type == 'expense':
+            cat_totals[t.category] = cat_totals.get(t.category, 0.0) + t.amount
+    top_cat, top_amt = (None, 0.0)
+    if cat_totals:
+        top_cat, top_amt = max(cat_totals.items(), key=lambda x: x[1])
+        top_amt = round(top_amt, 2)
+
+    upcoming_bills = [
+        b for b in user.recurring_bills
+        if b.is_active and b.next_due_date and b.next_due_date <= soon_7_str
+    ]
+    upcoming_bills.sort(key=lambda b: b.next_due_date)
+    unread_alerts = Notification.query.filter_by(user_id=user.id, is_read=False).count()
+
+    return {
+        'start_date': start_str,
+        'end_date': today_str,
+        'income': w_in,
+        'expense': w_out,
+        'net_cashflow': w_net,
+        'top_category': top_cat or 'No expenses yet',
+        'top_category_amount': top_amt,
+        'txn_count': len(week_txns),
+        'recent_txns': week_txns[:10],
+        'upcoming_bills': upcoming_bills,
+        'upcoming_bills_total': round(sum(b.amount for b in upcoming_bills), 2),
+        'unread_alerts_count': unread_alerts,
+    }
+
+
 @app.route('/reports')
 @login_required
 def reports():
+    view_mode = request.args.get('view', 'standard').strip().lower()
+    if view_mode not in ('standard', 'digest'):
+        view_mode = 'standard'
     all_txns = Transaction.query.filter_by(user_id=current_user.id).order_by(Transaction.date.desc()).all()
+    weekly_digest = _build_weekly_digest(current_user, all_txns)
     scope = _resolve_period_scope(all_txns, default_period='month')
     keys = scope['keys']
     transactions = scope['scoped_actual']
@@ -2600,6 +2654,8 @@ def reports():
         report_budget_remaining=report_budget_remaining,
         monthly_verdict=monthly_verdict,
         saving_score=saving_score,
+        view_mode=view_mode,
+        weekly_digest=weekly_digest,
         today_date=datetime.now().strftime('%B %d, %Y')
     )
 
@@ -4898,18 +4954,48 @@ def update_cibil():
     return redirect(url_for('health'))
 
 
+def _build_settings_fx_context(user_currency):
+    _seed_fx_rate_cache()
+    rows = FxRateCache.query.order_by(FxRateCache.currency_code.asc()).all()
+    rate_map = {r.currency_code: float(r.rate_from_usd) for r in rows}
+    user_rate_usd = rate_map.get(user_currency, FALLBACK_FX_RATES.get(user_currency, 1.0))
+    if user_rate_usd <= 0:
+        user_rate_usd = 1.0
+
+    fx_items = []
+    latest_ts = None
+    for r in rows:
+        if r.currency_code not in CURRENCIES:
+            continue
+        if r.updated_at and (latest_ts is None or r.updated_at > latest_ts):
+            latest_ts = r.updated_at
+        per_unit_user = round(r.rate_from_usd / user_rate_usd, 4)
+        fx_items.append({
+            'code': r.currency_code,
+            'symbol': CURRENCIES[r.currency_code]['symbol'],
+            'name': CURRENCIES[r.currency_code]['name'],
+            'rate_from_usd': round(float(r.rate_from_usd), 4),
+            'per_user_currency': per_unit_user,
+        })
+    last_updated = latest_ts.strftime('%Y-%m-%d %H:%M UTC') if latest_ts else 'Built-in fallback'
+    return fx_items, last_updated
+
+
 @app.route('/settings')
 @login_required
 def settings():
     active_tab = request.args.get('tab', 'appearance').strip().lower()
     if active_tab not in ('appearance', 'profile', 'security', 'alerts'):
         active_tab = 'appearance'
+    fx_items, fx_last_updated = _build_settings_fx_context(current_user.currency or 'INR')
     return render_template(
         'settings.html',
         active_page='settings',
         page_title='Settings',
         active_tab=active_tab,
-        user=current_user
+        user=current_user,
+        fx_items=fx_items,
+        fx_last_updated=fx_last_updated
     )
 
 
@@ -5510,6 +5596,34 @@ def login():
     return render_template(TPL_LOGIN, email='', selected_role='user')
 
 
+def send_email_optional(to_email, subject, body_text):
+    host = os.environ.get('SMTP_HOST', '').strip()
+    user = os.environ.get('SMTP_USER', '').strip()
+    password = os.environ.get('SMTP_PASS', '').strip()
+    if not host or not user or not password:
+        return False
+
+    try:
+        port = int(os.environ.get('SMTP_PORT', '587').strip() or '587')
+    except ValueError:
+        port = 587
+    from_addr = os.environ.get('SMTP_FROM', user).strip() or user
+
+    try:
+        msg = EmailMessage()
+        msg['Subject'] = subject
+        msg['From'] = from_addr
+        msg['To'] = to_email
+        msg.set_content(body_text)
+        with smtplib.SMTP(host, port, timeout=5) as server:
+            server.starttls()
+            server.login(user, password)
+            server.send_message(msg)
+        return True
+    except Exception:
+        return False
+
+
 @app.route('/forgot-password', methods=['GET', 'POST'])
 def forgot_password():
     if current_user.is_authenticated:
@@ -5525,7 +5639,15 @@ def forgot_password():
         if user:
             token = reset_serializer.dumps(user.email, salt='fintech-password-reset')
             reset_url = url_for('reset_password', token=token, _external=True)
-            flash(f'Password reset token generated. Verification link: {reset_url}', 'info')
+            email_sent = send_email_optional(
+                user.email,
+                'FinAxis Password Reset',
+                f'Hello {user.fullname},\n\nReset your FinAxis password using this link (valid for 1 hour):\n{reset_url}\n'
+            )
+            if email_sent:
+                flash('Password reset link has been sent to your email address.', 'success')
+            else:
+                flash(f'Password reset token generated. Verification link: {reset_url}', 'info')
             return render_template(TPL_FORGOT_PW, email=email, reset_url=reset_url)
         flash('If an account is associated with this email, a reset verification token has been issued.', 'info')
         return render_template(TPL_FORGOT_PW, email=email, reset_url=None)
@@ -6536,6 +6658,830 @@ def delete_loan(loan_id):
         db.session.commit()
         flash(f'Loan "{name}" removed.', 'info')
     return redirect(url_for('loans'))
+
+
+# ==========================================================================
+# Milestone 4 (Part 2): Offline Copilot, Tax/GST, Live Sync & Weekly Digest
+# ==========================================================================
+
+COPILOT_SAMPLE_QUESTIONS = (
+    'How much did I spend this month?',
+    'What is my top expense category?',
+    'How are my monthly budgets doing?',
+    'What recurring bills are due soon?',
+    'What is my total loan debt and monthly EMI?',
+    'What is my financial health and CIBIL score?',
+    'How much is safe to spend right now?',
+    'How is my investment portfolio performing?',
+)
+NLP_INCOME_HINTS = (
+    'received', 'earned', 'salary', 'credited', 'deposited', 'got paid',
+    'bonus', 'dividend', 'refund', 'cashback', 'income', 'freelance payout', 'stipend'
+)
+NLP_PAYMENT_PATTERNS = (
+    (PAY_CREDIT_CARD, ('credit card', 'cc', 'visa', 'mastercard', 'amex')),
+    ('Debit Card', ('debit card', 'atm card')),
+    (PAY_BANK_TRANSFER, ('bank transfer', 'neft', 'imps', 'rtgs', 'wire', 'netbanking', 'bank')),
+    ('UPI', ('upi', 'gpay', 'google pay', 'phonepe', 'paytm', 'bhim')),
+    ('Cash', ('cash', 'in hand')),
+    ('Wallet', ('wallet', 'paypal', 'venmo')),
+)
+
+
+def _nlp_detect_txn_type(low_text):
+    if any(k in low_text for k in NLP_INCOME_HINTS):
+        return 'income'
+    return 'expense'
+
+
+def _nlp_extract_amount(text):
+    cleaned = re.sub(r'\b\d{4}-\d{2}-\d{2}\b', ' ', text)
+    cleaned = re.sub(r'\b\d+\s+days?\s+ago\b', ' ', cleaned, flags=re.I)
+    m = re.search(r'(?:₹|\$|€|£|rs\.?|inr|usd)?\s*(\d[\d,]*(?:\.\d{1,2})?)', cleaned, flags=re.I)
+    if not m:
+        return None
+    val = parse_finite_float(m.group(1).replace(',', ''))
+    return round(val, 2) if (val is not None and val > 0) else None
+
+
+def _nlp_extract_date(low_text):
+    today = datetime.now().date()
+    iso_m = re.search(r'\b(\d{4}-\d{2}-\d{2})\b', low_text)
+    if iso_m and validate_iso_date(iso_m.group(1)):
+        return iso_m.group(1)
+    if 'yesterday' in low_text:
+        return (today - timedelta(days=1)).strftime('%Y-%m-%d')
+    days_m = re.search(r'\b(\d{1,2})\s+days?\s+ago\b', low_text)
+    if days_m:
+        return (today - timedelta(days=int(days_m.group(1)))).strftime('%Y-%m-%d')
+    if 'last week' in low_text:
+        return (today - timedelta(days=7)).strftime('%Y-%m-%d')
+    return today.strftime('%Y-%m-%d')
+
+
+def _nlp_extract_payment_mode(low_text, txn_type):
+    for mode, keywords in NLP_PAYMENT_PATTERNS:
+        if any(k in low_text for k in keywords):
+            return mode
+    return PAY_BANK_TRANSFER if txn_type == 'income' else 'UPI'
+
+
+def _nlp_extract_title(raw_text, fallback_cat):
+    s = raw_text.strip()
+    s = re.sub(r'\b\d{4}-\d{2}-\d{2}\b', '', s)
+    s = re.sub(r'\b(?:via|by|using|through|with)\s+(?:credit card|debit card|bank transfer|upi|gpay|google pay|phonepe|paytm|cash|wallet|netbanking|neft|imps|rtgs|bank)\b', '', s, flags=re.I)
+    s = re.sub(r'\b(?:today|yesterday|last week|\d{1,2}\s+days?\s+ago)\b', '', s, flags=re.I)
+    s = re.sub(r'^\s*(?:i\s+)?(?:paid|spent|bought|purchased|received|earned|got|logged|added)\b', '', s, flags=re.I)
+    s = re.sub(r'(?:₹|\$|€|£|rs\.?|inr|usd)?\s*\d[\d,]*(?:\.\d{1,2})?', '', s, flags=re.I)
+    s = re.sub(r'\b(?:for|on|from|at|to|of|a|an|the|my|in)\b', ' ', s, flags=re.I)
+    s = re.sub(r'[^a-zA-Z0-9&/\- ]+', ' ', s)
+    s = re.sub(r'\s+', ' ', s).strip()
+    return s.title()[:150] if len(s) >= 2 else fallback_cat
+
+
+def _parse_natural_transaction(sentence, user):
+    raw = (sentence or '').strip()
+    if not raw:
+        return None, 'Please type a short sentence describing your transaction.'
+    low = raw.lower()
+    amount = _nlp_extract_amount(raw)
+    if amount is None:
+        return None, 'Could not find a valid amount in your sentence (example: "Paid 650 for electricity bill via UPI").'
+
+    txn_type = _nlp_detect_txn_type(low)
+    iso_date = _nlp_extract_date(low)
+    payment_mode = _nlp_extract_payment_mode(low, txn_type)
+    user_cats = _build_expense_category_options(user)
+    category = _auto_categorize_row(raw, txn_type, user_cats)
+    title = _nlp_extract_title(raw, category)
+
+    return {
+        'raw_text': raw,
+        'title': title,
+        'category': category,
+        'amount': amount,
+        'txn_type': txn_type,
+        'payment_mode': payment_mode,
+        'date': iso_date,
+    }, None
+
+
+def _qa_health_and_cibil(user):
+    profile = _compute_financial_health_profile(user)
+    ov = profile['overall']
+    cib = profile['cibil']
+    cibil_text = f"{cib['score']}/900 ({cib['band_label']})" if cib['has_data'] else 'No CIBIL estimate yet'
+    return {
+        'topic': 'Financial Health & CIBIL',
+        'answer': (
+            f"Your Overall Financial Health Score is {ov['score']}/100 (Grade {ov['grade']} — {ov['status_label']}). "
+            f"Saving Score: {profile['saving']['score']}/100, Investment Score: {profile['investment']['score']}/100, "
+            f"CIBIL: {cibil_text}."
+        ),
+        'metrics': [
+            {'label': 'Overall Health', 'value': f"{ov['score']}/100 ({ov['grade']})"},
+            {'label': 'Saving Score', 'value': f"{profile['saving']['score']}/100"},
+            {'label': 'CIBIL Score', 'value': cibil_text},
+        ],
+        'action_label': 'Open Health & CIBIL',
+        'action_url': url_for('health'),
+    }
+
+
+def _qa_loans_and_emi(user):
+    active_loans = [ln for ln in user.loans if (ln.remaining_balance or 0.0) > 0.01]
+    if not active_loans:
+        return {
+            'topic': 'Loans & EMI',
+            'answer': 'You currently have no active loans or outstanding debt recorded in FinAxis.',
+            'metrics': [{'label': 'Outstanding Debt', 'value': format_money(0.0)}],
+            'action_label': 'Open Loans & EMI',
+            'action_url': url_for('loans'),
+        }
+    total_debt = round(sum(ln.remaining_balance for ln in active_loans), 2)
+    total_emi = round(sum(_effective_loan_emi(ln) for ln in active_loans), 2)
+    sim = _simulate_debt_strategy(active_loans, 'baseline', 0.0)
+    return {
+        'topic': 'Loans & EMI',
+        'answer': (
+            f"You have {len(active_loans)} active loan(s) with {format_money(total_debt)} remaining "
+            f"and a combined monthly EMI of {format_money(total_emi)} (~{sim['months']} months remaining at current EMI)."
+        ),
+        'metrics': [
+            {'label': 'Total Debt', 'value': format_money(total_debt)},
+            {'label': 'Monthly EMI', 'value': format_money(total_emi)},
+            {'label': 'Est. Remaining', 'value': f"{sim['months']} mos"},
+        ],
+        'action_label': 'Open Loans & EMI',
+        'action_url': url_for('loans'),
+    }
+
+
+def _qa_recurring_bills(user):
+    active = [b for b in user.recurring_bills if b.is_active]
+    if not active:
+        return {
+            'topic': 'Recurring Bills',
+            'answer': 'You have no active recurring bills scheduled yet. You can add bills manually or click Track Bill on Smart Insights.',
+            'metrics': [{'label': 'Monthly Fixed Bills', 'value': format_money(0.0)}],
+            'action_label': 'Open Recurring Bills',
+            'action_url': url_for('bills'),
+        }
+    soon_cutoff = (datetime.now().date() + timedelta(days=7)).strftime('%Y-%m-%d')
+    monthly_tot = round(sum(b.monthly_equivalent for b in active), 2)
+    due_soon = [b for b in active if b.next_due_date and b.next_due_date <= soon_cutoff]
+    due_amt = round(sum(b.amount for b in due_soon), 2)
+    names = ', '.join(f"{b.title} ({b.next_due_date})" for b in due_soon[:3])
+    extra = f" Due within 7 days: {names}." if due_soon else ' No bills are due in the next 7 days.'
+    return {
+        'topic': 'Recurring Bills',
+        'answer': f"You have {len(active)} active recurring bill(s) totaling {format_money(monthly_tot)}/month.{extra}",
+        'metrics': [
+            {'label': 'Monthly Fixed', 'value': format_money(monthly_tot)},
+            {'label': 'Due in 7 Days', 'value': f"{len(due_soon)} ({format_money(due_amt)})"},
+        ],
+        'action_label': 'Open Recurring Bills',
+        'action_url': url_for('bills'),
+    }
+
+
+def _qa_goals(user):
+    goals_list = user.goals
+    if not goals_list:
+        return {
+            'topic': 'Savings Goals',
+            'answer': 'You have not created any savings goals yet. Use the Purchase Planner on the Goals page to set your first target.',
+            'metrics': [{'label': 'Active Goals', 'value': '0'}],
+            'action_label': 'Open Goals',
+            'action_url': url_for('goals'),
+        }
+    tot_saved = round(sum(g.current_amount or 0.0 for g in goals_list), 2)
+    tot_target = round(sum(g.target_amount or 0.0 for g in goals_list), 2)
+    pct = round((tot_saved / tot_target) * 100.0, 1) if tot_target > 0 else 0.0
+    return {
+        'topic': 'Savings Goals',
+        'answer': f"Across {len(goals_list)} goal(s), you have saved {format_money(tot_saved)} out of {format_money(tot_target)} ({pct}% funded).",
+        'metrics': [
+            {'label': 'Saved So Far', 'value': format_money(tot_saved)},
+            {'label': 'Total Target', 'value': format_money(tot_target)},
+            {'label': 'Progress', 'value': f'{pct}%'},
+        ],
+        'action_label': 'Open Goals',
+        'action_url': url_for('goals'),
+    }
+
+
+def _qa_investments(user):
+    invs = user.investments
+    if not invs:
+        return {
+            'topic': 'Investment Portfolio',
+            'answer': 'You have no investment holdings recorded yet. Add your stocks, mutual funds, gold, or ETFs to track real returns.',
+            'metrics': [{'label': 'Portfolio Value', 'value': format_money(0.0)}],
+            'action_label': 'Open Investments',
+            'action_url': url_for('investments'),
+        }
+    val = round(sum(i.current_value for i in invs), 2)
+    cost = round(sum(i.invested_value for i in invs), 2)
+    gain = round(val - cost, 2)
+    pct = round((gain / cost) * 100.0, 2) if cost > 0 else 0.0
+    return {
+        'topic': 'Investment Portfolio',
+        'answer': f"Your {len(invs)} investment holding(s) are worth {format_money(val)} (Invested: {format_money(cost)}, P&L: {format_money(gain)} / {pct:+.2f}%).",
+        'metrics': [
+            {'label': 'Current Value', 'value': format_money(val)},
+            {'label': 'Total Gain/Loss', 'value': f"{format_money(gain)} ({pct:+.1f}%)"},
+        ],
+        'action_label': 'Open Investments',
+        'action_url': url_for('investments'),
+    }
+
+
+def _qa_budgets(user, keys):
+    monthly_b = [b for b in user.budgets if b.period == 'Monthly']
+    if not monthly_b:
+        return {
+            'topic': 'Monthly Budgets',
+            'answer': 'No monthly budgets are configured yet. Create category limits on Budgets or apply recommendations on Smart Insights.',
+            'metrics': [{'label': 'Monthly Budgets', 'value': '0'}],
+            'action_label': 'Open Budgets',
+            'action_url': url_for('budgets'),
+        }
+    items = [build_live_budget_item(b, compute_budget_spent(user.id, b, keys['current_month_key'], keys['current_year_key'], keys['today_str'])) for b in monthly_b]
+    alloc = round(sum(i['allocated'] for i in items), 2)
+    spent = round(sum(i['spent'] for i in items), 2)
+    rem = round(alloc - spent, 2)
+    over = [i['name'] for i in items if i['spent'] > i['allocated']]
+    over_note = f" Over budget: {', '.join(over)}." if over else ' All monthly budgets are within limit.'
+    return {
+        'topic': 'Monthly Budgets',
+        'answer': f"In {keys['current_month_label']}, you spent {format_money(spent)} of {format_money(alloc)} budgeted ({format_money(rem)} remaining).{over_note}",
+        'metrics': [
+            {'label': 'Budget Spent', 'value': format_money(spent)},
+            {'label': 'Budget Limit', 'value': format_money(alloc)},
+            {'label': 'Remaining', 'value': format_money(rem)},
+        ],
+        'action_label': 'Open Budgets',
+        'action_url': url_for('budgets'),
+    }
+
+
+def _qa_safe_to_spend(user):
+    liquid = round(sum(a.balance for a in user.accounts if a.account_type != PAY_CREDIT_CARD), 2)
+    card_due = round(sum(abs(a.balance) for a in user.accounts if a.account_type == PAY_CREDIT_CARD and a.balance < 0), 2)
+    soon_cutoff = (datetime.now().date() + timedelta(days=7)).strftime('%Y-%m-%d')
+    due_bills = round(sum(b.amount for b in user.recurring_bills if b.is_active and b.next_due_date and b.next_due_date <= soon_cutoff), 2)
+    safe = round(max(0.0, liquid - due_bills - card_due), 2)
+    return {
+        'topic': 'Safe-to-Spend & Balances',
+        'answer': (
+            f"Your liquid bank/wallet/cash balance is {format_money(liquid)}. "
+            f"After reserving {format_money(due_bills)} for bills due within 7 days and {format_money(card_due)} for credit card dues, "
+            f"your safe-to-spend buffer is {format_money(safe)}."
+        ),
+        'metrics': [
+            {'label': 'Liquid Balance', 'value': format_money(liquid)},
+            {'label': '7-Day Bills + Cards', 'value': format_money(round(due_bills + card_due, 2))},
+            {'label': 'Safe to Spend', 'value': format_money(safe)},
+        ],
+        'action_label': 'Open Accounts',
+        'action_url': url_for('accounts'),
+    }
+
+
+def _qa_top_expense_category(scoped, label):
+    cat_sums = {}
+    for t in scoped:
+        if t.txn_type == 'expense':
+            cat_sums[t.category] = cat_sums.get(t.category, 0.0) + t.amount
+    if not cat_sums:
+        return {
+            'topic': 'Top Spending Category',
+            'answer': f'No expenses recorded for {label} yet.',
+            'metrics': [{'label': 'Top Category', 'value': 'None yet'}],
+            'action_label': 'Open Categories',
+            'action_url': url_for('categories'),
+        }
+    top_cat, top_val = max(cat_sums.items(), key=lambda x: x[1])
+    return {
+        'topic': 'Top Spending Category',
+        'answer': f"Your biggest expense category in {label} is {top_cat} at {format_money(round(top_val, 2))}.",
+        'metrics': [
+            {'label': 'Top Category', 'value': top_cat},
+            {'label': 'Spent', 'value': format_money(round(top_val, 2))},
+        ],
+        'action_label': 'Open Categories',
+        'action_url': url_for('categories'),
+    }
+
+
+def _qa_category_or_cashflow(user, low_q, keys):
+    cutoff = keys['today_str']
+    actual = [t for t in user.transactions if t.txn_type in REGULAR_TXN_TYPES and t.date and t.date <= cutoff]
+    use_year = any(w in low_q for w in ('year', 'yearly', 'annual', 'ytd'))
+    prefix = keys['current_year_key'] if use_year else keys['current_month_key']
+    label = f"Year {keys['current_year_key']}" if use_year else keys['current_month_label']
+    scoped = [t for t in actual if t.date.startswith(prefix)]
+
+    if any(w in low_q for w in ('top', 'biggest', 'highest', 'most', 'largest')):
+        return _qa_top_expense_category(scoped, label)
+
+    # Check if user asked about a specific expense category
+    distinct_cats = sorted({t.category for t in actual if t.txn_type == 'expense'})
+    matched_cat = next((c for c in distinct_cats if c.lower() in low_q), None)
+    if matched_cat:
+        m_val = round(sum(t.amount for t in actual if t.txn_type == 'expense' and t.category == matched_cat and t.date.startswith(keys['current_month_key'])), 2)
+        y_val = round(sum(t.amount for t in actual if t.txn_type == 'expense' and t.category == matched_cat and t.date.startswith(keys['current_year_key'])), 2)
+        return {
+            'topic': f'Category Spend: {matched_cat}',
+            'answer': f"You spent {format_money(m_val)} on {matched_cat} in {keys['current_month_label']} and {format_money(y_val)} in {keys['current_year_key']}.",
+            'metrics': [
+                {'label': keys['current_month_label'], 'value': format_money(m_val)},
+                {'label': f"Year {keys['current_year_key']}", 'value': format_money(y_val)},
+            ],
+            'action_label': 'View Expenses',
+            'action_url': url_for('expenses', category=matched_cat),
+        }
+
+    tot_in = round(sum(t.amount for t in scoped if t.txn_type == 'income'), 2)
+    tot_out = round(sum(t.amount for t in scoped if t.txn_type == 'expense'), 2)
+    net = round(tot_in - tot_out, 2)
+    rate = round((net / tot_in) * 100.0, 1) if tot_in > 0 else 0.0
+    return {
+        'topic': f'Cashflow Summary ({label})',
+        'answer': (
+            f"In {label}, you earned {format_money(tot_in)}, spent {format_money(tot_out)}, "
+            f"and saved {format_money(net)} ({rate}% savings rate). Transfers are excluded from these totals."
+        ),
+        'metrics': [
+            {'label': 'Income', 'value': format_money(tot_in)},
+            {'label': 'Expenses', 'value': format_money(tot_out)},
+            {'label': 'Net Saved', 'value': f'{format_money(net)} ({rate}%)'},
+        ],
+        'action_label': 'Open Dashboard',
+        'action_url': url_for('dashboard', period='year' if use_year else 'month'),
+    }
+
+
+def _answer_copilot_question(question, user):
+    q = (question or '').strip()
+    if not q:
+        return None
+    low = q.lower()
+    keys = get_period_keys()
+
+    if any(w in low for w in ('cibil', 'credit score', 'health score', 'saving score', 'investment score')):
+        return _qa_health_and_cibil(user)
+    if any(w in low for w in ('loan', 'debt', 'emi', 'payoff', 'owe')):
+        return _qa_loans_and_emi(user)
+    if any(w in low for w in ('bill', 'upcoming', 'due', 'subscription', 'fixed')):
+        return _qa_recurring_bills(user)
+    if any(w in low for w in ('goal', 'target', 'dream', 'milestone')):
+        return _qa_goals(user)
+    if any(w in low for w in ('invest', 'portfolio', 'stock', 'mutual fund', 'holding', 'etf')):
+        return _qa_investments(user)
+    if any(w in low for w in ('budget', 'limit', 'overspent', 'cap')):
+        return _qa_budgets(user, keys)
+    if any(w in low for w in ('safe to spend', 'safe', 'balance', 'account', 'cash', 'bank', 'wallet')):
+        return _qa_safe_to_spend(user)
+    return _qa_category_or_cashflow(user, low, keys)
+
+
+@app.route('/copilot')
+@login_required
+def copilot():
+    accounts_list = Account.query.filter_by(user_id=current_user.id).all()
+    return render_template(
+        'copilot.html',
+        active_page='copilot',
+        page_title='Smart Copilot',
+        accounts=accounts_list,
+        sample_questions=COPILOT_SAMPLE_QUESTIONS,
+        parsed_txn=None,
+        qa_question='',
+        qa_result=None
+    )
+
+
+@app.route('/copilot/parse-transaction', methods=['POST'])
+@login_required
+def copilot_parse_transaction():
+    sentence = request.form.get('sentence', '').strip()
+    parsed, err = _parse_natural_transaction(sentence, current_user)
+    if err:
+        flash(err, 'warning')
+    accounts_list = Account.query.filter_by(user_id=current_user.id).all()
+    return render_template(
+        'copilot.html',
+        active_page='copilot',
+        page_title='Smart Copilot',
+        accounts=accounts_list,
+        sample_questions=COPILOT_SAMPLE_QUESTIONS,
+        parsed_txn=parsed,
+        sentence_input=sentence,
+        qa_question='',
+        qa_result=None
+    )
+
+
+@app.route('/copilot/ask', methods=['POST'])
+@login_required
+def copilot_ask():
+    question = request.form.get('question', '').strip()
+    qa_result = _answer_copilot_question(question, current_user)
+    if not qa_result:
+        flash('Please enter a question about your finances.', 'warning')
+    accounts_list = Account.query.filter_by(user_id=current_user.id).all()
+    return render_template(
+        'copilot.html',
+        active_page='copilot',
+        page_title='Smart Copilot',
+        accounts=accounts_list,
+        sample_questions=COPILOT_SAMPLE_QUESTIONS,
+        parsed_txn=None,
+        sentence_input='',
+        qa_question=question,
+        qa_result=qa_result
+    )
+
+
+VALID_GST_RATES = (5.0, 12.0, 18.0, 28.0)
+NON_ITC_KEYWORDS = ('payroll', 'salary', 'wage', 'wages', 'tax', 'compliance', 'penalty', 'fine')
+NEW_TAX_SLABS = (
+    (400000.0, 0.0),
+    (800000.0, 0.05),
+    (1200000.0, 0.10),
+    (1600000.0, 0.15),
+    (2000000.0, 0.20),
+    (2400000.0, 0.25),
+    (float('inf'), 0.30),
+)
+OLD_TAX_SLABS = (
+    (250000.0, 0.0),
+    (500000.0, 0.05),
+    (1000000.0, 0.20),
+    (float('inf'), 0.30),
+)
+
+
+def _compute_progressive_slab_tax(taxable_income, slabs):
+    if taxable_income <= 0:
+        return 0.0
+    tax = 0.0
+    prev_limit = 0.0
+    for upper, rate in slabs:
+        if taxable_income <= prev_limit:
+            break
+        slab_amt = min(taxable_income, upper) - prev_limit
+        tax += slab_amt * rate
+        prev_limit = upper
+    return round(tax, 2)
+
+
+def _compute_personal_tax_comparison(gross_income, ded_80c, ded_80d, ded_hra_loan):
+    gross = max(0.0, round(float(gross_income or 0.0), 2))
+    c_80c = max(0.0, min(150000.0, round(float(ded_80c or 0.0), 2)))
+    c_80d = max(0.0, min(100000.0, round(float(ded_80d or 0.0), 2)))
+    c_hra = max(0.0, round(float(ded_hra_loan or 0.0), 2))
+
+    # New Regime (FY 2026-27): 75,000 std deduction + 87A rebate up to 12L taxable
+    new_std = min(75000.0, gross)
+    new_taxable = round(max(0.0, gross - new_std), 2)
+    new_raw = _compute_progressive_slab_tax(new_taxable, NEW_TAX_SLABS)
+    new_rebate = min(new_raw, 60000.0) if new_taxable <= 1200000.0 else 0.0
+    new_after_rebate = round(max(0.0, new_raw - new_rebate), 2)
+    if new_taxable > 1200000.0 and new_after_rebate > (new_taxable - 1200000.0):
+        new_after_rebate = round(new_taxable - 1200000.0, 2)
+    new_cess = round(new_after_rebate * 0.04, 2)
+    new_total = round(new_after_rebate + new_cess, 2)
+
+    # Old Regime: 50,000 std deduction + 80C/80D/HRA + 87A rebate up to 5L taxable
+    old_std = min(50000.0, gross)
+    old_total_ded = round(old_std + c_80c + c_80d + c_hra, 2)
+    old_taxable = round(max(0.0, gross - old_total_ded), 2)
+    old_raw = _compute_progressive_slab_tax(old_taxable, OLD_TAX_SLABS)
+    old_rebate = min(old_raw, 12500.0) if old_taxable <= 500000.0 else 0.0
+    old_after_rebate = round(max(0.0, old_raw - old_rebate), 2)
+    old_cess = round(old_after_rebate * 0.04, 2)
+    old_total = round(old_after_rebate + old_cess, 2)
+
+    savings_diff = round(abs(old_total - new_total), 2)
+    if new_total < old_total:
+        recommended = 'New Tax Regime'
+    elif old_total < new_total:
+        recommended = 'Old Tax Regime'
+    else:
+        recommended = 'Both Regimes Equal'
+
+    return {
+        'gross_income': gross,
+        'ded_80c': c_80c,
+        'ded_80d': c_80d,
+        'ded_hra_loan': c_hra,
+        'recommended': recommended,
+        'tax_savings': savings_diff,
+        'new': {
+            'std_deduction': round(new_std, 2),
+            'total_deductions': round(new_std, 2),
+            'taxable_income': new_taxable,
+            'slab_tax': new_raw,
+            'rebate': round(new_rebate, 2),
+            'cess': new_cess,
+            'total_tax': new_total,
+            'effective_rate': round((new_total / gross) * 100.0, 2) if gross > 0 else 0.0,
+        },
+        'old': {
+            'std_deduction': round(old_std, 2),
+            'total_deductions': old_total_ded,
+            'taxable_income': old_taxable,
+            'slab_tax': old_raw,
+            'rebate': round(old_rebate, 2),
+            'cess': old_cess,
+            'total_tax': old_total,
+            'effective_rate': round((old_total / gross) * 100.0, 2) if gross > 0 else 0.0,
+        },
+    }
+
+
+def _is_itc_eligible_expense(txn):
+    low = f'{txn.category or ""} {txn.title or ""}'.lower()
+    return not any(k in low for k in NON_ITC_KEYWORDS)
+
+
+def _compute_gst_period_summary(txns, gst_rate):
+    sales = round(sum(t.amount for t in txns if t.txn_type == 'income'), 2)
+    total_exp = round(sum(t.amount for t in txns if t.txn_type == 'expense'), 2)
+    itc_exp = round(sum(t.amount for t in txns if t.txn_type == 'expense' and _is_itc_eligible_expense(t)), 2)
+    output_gst = round(sales * (gst_rate / 100.0), 2)
+    input_itc = round(itc_exp * (gst_rate / 100.0), 2)
+    net_payable = round(max(0.0, output_gst - input_itc), 2)
+    itc_credit = round(max(0.0, input_itc - output_gst), 2)
+    return {
+        'sales': sales,
+        'total_expenses': total_exp,
+        'itc_eligible_expenses': itc_exp,
+        'output_gst': output_gst,
+        'input_itc': input_itc,
+        'net_payable': net_payable,
+        'itc_credit': itc_credit,
+    }
+
+
+def _build_business_gst_report(user, gst_rate, keys):
+    cutoff = keys['today_str']
+    cur_y = keys['current_year_key']
+    cur_m = keys['current_month_key']
+    actual_txns = [
+        t for t in user.transactions
+        if t.txn_type in REGULAR_TXN_TYPES and t.date and t.date <= cutoff
+    ]
+    month_txns = [t for t in actual_txns if t.date.startswith(cur_m)]
+    year_txns = [t for t in actual_txns if t.date.startswith(cur_y)]
+
+    monthly_rows = []
+    for m_idx in range(1, 13):
+        mk = f'{cur_y}-{m_idx:02d}'
+        m_list = [t for t in year_txns if t.date.startswith(mk)]
+        if not m_list:
+            continue
+        row = _compute_gst_period_summary(m_list, gst_rate)
+        row['month_key'] = mk
+        row['month_label'] = _format_month_label(mk)
+        monthly_rows.append(row)
+
+    return {
+        'gst_rate': gst_rate,
+        'current_month_label': keys['current_month_label'],
+        'current_year': cur_y,
+        'monthly': _compute_gst_period_summary(month_txns, gst_rate),
+        'yearly': _compute_gst_period_summary(year_txns, gst_rate),
+        'monthly_rows': monthly_rows,
+    }
+
+
+def _resolve_gst_rate_param():
+    raw = parse_finite_float(request.args.get('gst_rate', '18').strip(), default=18.0)
+    return raw if raw in VALID_GST_RATES else 18.0
+
+
+@app.route('/tax')
+@login_required
+def tax_estimator():
+    keys = get_period_keys()
+    cutoff = keys['today_str']
+    is_business = current_user.role in ('shop_owner', 'admin')
+
+    if is_business:
+        gst_rate = _resolve_gst_rate_param()
+        gst_report = _build_business_gst_report(current_user, gst_rate, keys)
+        return render_template(
+            'tax.html',
+            active_page='tax',
+            page_title='Tax & GST Estimator',
+            is_business=True,
+            gst_report=gst_report,
+            valid_gst_rates=VALID_GST_RATES,
+            personal_tax=None,
+            ytd_income=0.0
+        )
+
+    ytd_income = round(sum(
+        t.amount for t in current_user.transactions
+        if t.txn_type == 'income' and t.date and t.date <= cutoff and t.date.startswith(keys['current_year_key'])
+    ), 2)
+    gross_raw = request.args.get('gross_income', '').strip()
+    gross_in = parse_finite_float(gross_raw) if gross_raw else ytd_income
+    if gross_in is None or gross_in < 0:
+        gross_in = ytd_income
+    ded_80c = parse_finite_float(request.args.get('ded_80c', '0').strip(), default=0.0) or 0.0
+    ded_80d = parse_finite_float(request.args.get('ded_80d', '0').strip(), default=0.0) or 0.0
+    ded_hra = parse_finite_float(request.args.get('ded_hra_loan', '0').strip(), default=0.0) or 0.0
+    personal_tax = _compute_personal_tax_comparison(gross_in, ded_80c, ded_80d, ded_hra)
+
+    return render_template(
+        'tax.html',
+        active_page='tax',
+        page_title='Tax & GST Estimator',
+        is_business=False,
+        gst_report=None,
+        valid_gst_rates=VALID_GST_RATES,
+        personal_tax=personal_tax,
+        ytd_income=ytd_income,
+        current_year=keys['current_year_key']
+    )
+
+
+@app.route('/export/gst-csv')
+@login_required
+def export_gst_csv():
+    if current_user.role not in ('shop_owner', 'admin'):
+        flash('GST CSV export is available for Shop Owner and Admin accounts.', 'warning')
+        return redirect(url_for('tax_estimator'))
+
+    keys = get_period_keys()
+    gst_rate = _resolve_gst_rate_param()
+    gst_report = _build_business_gst_report(current_user, gst_rate, keys)
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        'Month', 'Recorded Sales', 'ITC-Eligible Expenses', 'GST Slab (%)',
+        'Output GST', 'Input Tax Credit (ITC)', 'Net GST Payable', 'Carry-Forward ITC'
+    ])
+    for row in gst_report['monthly_rows']:
+        writer.writerow([
+            sanitize_csv_cell(row['month_label']),
+            f"{row['sales']:.2f}",
+            f"{row['itc_eligible_expenses']:.2f}",
+            f"{gst_rate:.0f}%",
+            f"{row['output_gst']:.2f}",
+            f"{row['input_itc']:.2f}",
+            f"{row['net_payable']:.2f}",
+            f"{row['itc_credit']:.2f}",
+        ])
+    yr = gst_report['yearly']
+    writer.writerow([
+        sanitize_csv_cell(f"TOTAL {gst_report['current_year']}"),
+        f"{yr['sales']:.2f}",
+        f"{yr['itc_eligible_expenses']:.2f}",
+        f"{gst_rate:.0f}%",
+        f"{yr['output_gst']:.2f}",
+        f"{yr['input_itc']:.2f}",
+        f"{yr['net_payable']:.2f}",
+        f"{yr['itc_credit']:.2f}",
+    ])
+
+    output.seek(0)
+    filename = f"FinAxis_GST_{gst_report['current_year']}_{int(gst_rate)}pct.csv"
+    return Response(
+        output.getvalue(),
+        mimetype='text/csv',
+        headers={'Content-Disposition': f'attachment; filename={filename}'}
+    )
+
+
+HTTP_USER_AGENT = 'FinAxis/1.0 (+https://github.com/MissionAdak/FinAxis)'
+
+
+def _fetch_json_url(url, timeout=5):
+    try:
+        req = urllib.request.Request(url, headers={'User-Agent': HTTP_USER_AGENT})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = resp.read().decode('utf-8', errors='replace')
+            return json.loads(payload)
+    except Exception:
+        return None
+
+
+def _fetch_mfapi_price(scheme_code):
+    data = _fetch_json_url(f'https://api.mfapi.in/mf/{quote(scheme_code)}/latest')
+    if not isinstance(data, dict):
+        return None, None
+    entries = data.get('data') or []
+    if not entries:
+        return None, None
+    latest_nav = parse_finite_float(entries[0].get('nav'))
+    if latest_nav is None or latest_nav <= 0:
+        return None, None
+    day_chg = 0.0
+    if len(entries) >= 2:
+        prev_nav = parse_finite_float(entries[1].get('nav'))
+        if prev_nav and prev_nav > 0:
+            day_chg = round(((latest_nav - prev_nav) / prev_nav) * 100.0, 2)
+    return round(latest_nav, 2), day_chg
+
+
+def _fetch_yahoo_price(symbol):
+    url = f'https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol)}?range=5d&interval=1d'
+    data = _fetch_json_url(url)
+    if not isinstance(data, dict):
+        return None, None
+    results = (data.get('chart') or {}).get('result') or []
+    if not results:
+        return None, None
+    meta = results[0].get('meta') or {}
+    price = parse_finite_float(meta.get('regularMarketPrice'))
+    if price is None or price <= 0:
+        return None, None
+    prev_close = parse_finite_float(meta.get('chartPreviousClose') or meta.get('previousClose'))
+    day_chg = round(((price - prev_close) / prev_close) * 100.0, 2) if (prev_close and prev_close > 0) else 0.0
+    return round(price, 2), day_chg
+
+
+def _fetch_holding_live_price(inv, currency):
+    ticker = (inv.ticker or '').strip()
+    if not ticker:
+        return None, None
+    if inv.asset_type == ASSET_MUTUAL_FUND and ticker.isdigit():
+        return _fetch_mfapi_price(ticker)
+    if inv.asset_type not in ('Equity', 'ETF', 'Gold'):
+        return None, None
+
+    candidates = [f'{ticker}.NS', ticker] if (currency == 'INR' and '.' not in ticker) else [ticker]
+    for sym in candidates:
+        price, chg = _fetch_yahoo_price(sym)
+        if price is not None:
+            return price, chg
+    return None, None
+
+
+@app.route('/investments/refresh-prices', methods=['POST'])
+@login_required
+def refresh_investment_prices():
+    inv_list = Investment.query.filter_by(user_id=current_user.id).all()
+    if not inv_list:
+        flash('Add at least one investment holding with a ticker symbol to refresh live prices.', 'info')
+        return redirect(url_for('investments'))
+
+    currency = current_user.currency or 'INR'
+    updated = 0
+    unchanged = 0
+    for inv in inv_list:
+        price, day_chg = _fetch_holding_live_price(inv, currency)
+        if price is not None and price > 0:
+            inv.current_price = price
+            if day_chg is not None:
+                inv.day_change_pct = day_chg
+            updated += 1
+        else:
+            unchanged += 1
+
+    if updated > 0:
+        db.session.commit()
+        _record_portfolio_snapshot(current_user.id, None)
+        flash(f'Updated {updated} holdings ({unchanged} unchanged or offline).', 'success')
+    else:
+        flash(f'Updated 0 holdings ({unchanged} unchanged or offline).', 'info')
+    return redirect(url_for('investments'))
+
+
+@app.route('/settings/sync-fx', methods=['POST'])
+@login_required
+def sync_fx_rates():
+    data = _fetch_json_url('https://open.er-api.com/v6/latest/USD')
+    rates = data.get('rates') if isinstance(data, dict) else None
+    if not isinstance(rates, dict):
+        _seed_fx_rate_cache()
+        flash('Could not reach live FX service — using cached offline exchange rates.', 'info')
+        return redirect(url_for('settings', tab='profile'))
+
+    now_utc = datetime.now(timezone.utc)
+    synced = 0
+    for code in CURRENCIES:
+        val = parse_finite_float(rates.get(code))
+        if val is None or val <= 0:
+            continue
+        row = FxRateCache.query.filter_by(currency_code=code).first()
+        if row:
+            row.rate_from_usd = round(val, 6)
+            row.updated_at = now_utc
+        else:
+            db.session.add(FxRateCache(currency_code=code, rate_from_usd=round(val, 6), updated_at=now_utc))
+        synced += 1
+
+    db.session.commit()
+    flash(f'Synced live FX rates for {synced} currencies.', 'success')
+    return redirect(url_for('settings', tab='profile'))
 
 
 if __name__ == '__main__':

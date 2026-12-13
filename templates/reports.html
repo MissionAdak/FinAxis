@@ -12,9 +12,10 @@
     </div>
     <div class="report-btn-group">
       <nav class="period-toggle-pill" aria-label="Choose report time period">
-        <a href="{{ url_for('reports', period='month') }}" class="period-pill-btn {% if period == 'month' %}active{% endif %}">This Month</a>
-        <a href="{{ url_for('reports', period='year') }}" class="period-pill-btn {% if period == 'year' %}active{% endif %}">This Year</a>
-        <a href="{{ url_for('reports', period='all') }}" class="period-pill-btn {% if period == 'all' %}active{% endif %}">All Time</a>
+        <a href="{{ url_for('reports', period='month') }}" class="period-pill-btn {% if view_mode != 'digest' and period == 'month' %}active{% endif %}">This Month</a>
+        <a href="{{ url_for('reports', period='year') }}" class="period-pill-btn {% if view_mode != 'digest' and period == 'year' %}active{% endif %}">This Year</a>
+        <a href="{{ url_for('reports', period='all') }}" class="period-pill-btn {% if view_mode != 'digest' and period == 'all' %}active{% endif %}">All Time</a>
+        <a href="{{ url_for('reports', view='digest') }}" class="period-pill-btn {% if view_mode == 'digest' %}active{% endif %}">Weekly Digest (7 Days)</a>
       </nav>
       <a href="{{ url_for('export_csv', period=period, year=target_year, month=target_month) }}" class="btn-secondary" style="text-decoration:none; display:inline-flex; align-items:center; gap:6px;">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -26,6 +27,86 @@
       </button>
     </div>
   </div>
+
+  {% if view_mode == 'digest' %}
+    <section class="easy-report-card printable-report-card" aria-label="Weekly Financial Digest">
+      <div class="easy-report-header">
+        <div>
+          <span class="easy-report-eyebrow">Weekly Financial Digest</span>
+          <h3 class="easy-report-title">Last 7 Days Snapshot ({{ weekly_digest.start_date }} to {{ weekly_digest.end_date }})</h3>
+        </div>
+        <a href="{{ url_for('notifications') }}" class="easy-score-pill-link" title="View Unread Alerts">
+          <span class="easy-score-label">Unread Alerts</span>
+          <strong class="font-mono">{{ weekly_digest.unread_alerts_count }}</strong>
+        </a>
+      </div>
+
+      <div class="easy-report-metrics">
+        <div class="easy-metric-box">
+          <span class="easy-metric-label">7-Day Income</span>
+          <strong class="easy-metric-val font-mono text-blue">{{ format_money(weekly_digest.income) }}</strong>
+          <span class="easy-metric-sub">Transfers excluded</span>
+        </div>
+        <div class="easy-metric-box">
+          <span class="easy-metric-label">7-Day Expenses</span>
+          <strong class="easy-metric-val font-mono text-dark">{{ format_money(weekly_digest.expense) }}</strong>
+          <span class="easy-metric-sub">{{ weekly_digest.txn_count }} logged {{ 'entry' if weekly_digest.txn_count == 1 else 'entries' }}</span>
+        </div>
+        <div class="easy-metric-box">
+          <span class="easy-metric-label">Net 7-Day Cashflow</span>
+          <strong class="easy-metric-val font-mono {% if weekly_digest.net_cashflow >= 0 %}text-green{% else %}text-danger{% endif %}">{{ format_money(weekly_digest.net_cashflow) }}</strong>
+          <span class="easy-metric-sub">Income minus expenses</span>
+        </div>
+        <div class="easy-metric-box">
+          <span class="easy-metric-label">Top Expense Category</span>
+          <strong class="easy-metric-val">{{ weekly_digest.top_category }}</strong>
+          <span class="easy-metric-sub font-mono">{{ format_money(weekly_digest.top_category_amount) }}</span>
+        </div>
+      </div>
+
+      <div class="m4-two-col-layout" style="margin-top:18px;">
+        <div class="digest-subpanel">
+          <div class="digest-subpanel-header">
+            <strong>Upcoming Recurring Bills (Next 7 Days)</strong>
+            <span class="font-mono text-sm text-muted">{{ format_money(weekly_digest.upcoming_bills_total) }}</span>
+          </div>
+          {% if weekly_digest.upcoming_bills %}
+            <ul class="digest-list">
+              {% for b in weekly_digest.upcoming_bills %}
+                <li>
+                  <span><strong>{{ b.title }}</strong> <span class="text-xs text-muted">({{ b.next_due_date }})</span></span>
+                  <span class="font-mono font-bold">{{ format_money(b.amount) }}</span>
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="text-sm text-muted" style="margin:8px 0 0;">No recurring bills due in the next 7 days.</p>
+          {% endif %}
+        </div>
+
+        <div class="digest-subpanel">
+          <div class="digest-subpanel-header">
+            <strong>Recent 7-Day Activity</strong>
+            <a href="{{ url_for('expenses') }}" class="btn-text-link">Full Ledger &rarr;</a>
+          </div>
+          {% if weekly_digest.recent_txns %}
+            <ul class="digest-list">
+              {% for t in weekly_digest.recent_txns[:6] %}
+                <li>
+                  <span><strong>{{ t.title }}</strong> <span class="text-xs text-muted">({{ t.date }})</span></span>
+                  <span class="font-mono font-bold {% if t.txn_type == 'income' %}text-green{% else %}text-danger{% endif %}">
+                    {% if t.txn_type == 'income' %}+{% else %}-{% endif %}{{ format_money(t.amount) }}
+                  </span>
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="text-sm text-muted" style="margin:8px 0 0;">No income or expense transactions recorded in the last 7 days.</p>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+  {% endif %}
 
   <section class="easy-report-card" aria-label="Easy Monthly Money Report">
     <div class="easy-report-header">

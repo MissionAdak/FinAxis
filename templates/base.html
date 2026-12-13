@@ -1,18 +1,30 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="{{ user_theme }}">
+<html lang="en" data-theme="{{ user_theme }}" data-sw-url="{{ url_for('static', filename='sw.js') }}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1a56db" />
   <title>{% block title %}FinAxis — Core Finance Management{% endblock %}</title>
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/finaxis-icon.png') }}" />
+  <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='20261213') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='20261214') }}" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
   {% block body %}{% endblock %}
   {% block scripts %}{% endblock %}
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function() {
+        var swUrl = document.documentElement.dataset.swUrl;
+        if (swUrl) {
+          navigator.serviceWorker.register(swUrl).catch(function() { return null; });
+        }
+      });
+    }
+  </script>
 </body>
 </html>

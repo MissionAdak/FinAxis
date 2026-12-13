@@ -8,8 +8,9 @@ import tempfile
 import io
 import json
 import html as html_lib
+from unittest.mock import patch
 from datetime import datetime, timedelta
-from app import app, db, init_seed_demo_accounts, compute_budget_spent, CURRENCIES, get_period_keys
+from app import app, db, init_seed_demo_accounts, compute_budget_spent, CURRENCIES, get_period_keys, send_email_optional
 from models import (
     User, Investment, PortfolioHistory, Goal, GoalTransaction, Account,
     Transaction, BudgetCategory, Notification, RecurringBill, Loan, FxRateCache
@@ -278,9 +279,10 @@ def test_fintech_platform():
         all_routes = [
             '/dashboard', '/expenses', '/income', '/budgets', '/history',
             '/compare', '/compare?preset=last_two', '/insights', '/accounts',
-            '/categories', '/reports', '/settings', '/settings?tab=alerts',
-            '/health', '/notifications', '/investments?tab=planner', '/goals',
-            '/import', '/bills', '/loans'
+            '/categories', '/reports', '/reports?view=digest', '/settings',
+            '/settings?tab=alerts', '/health', '/notifications',
+            '/investments?tab=planner', '/goals',
+            '/import', '/bills', '/loans', '/copilot', '/tax'
         ]
         node_bin = shutil.which('node')
         for route in all_routes:
@@ -645,10 +647,10 @@ def test_empty_account_safety():
                 '/dashboard', '/dashboard?period=year', '/expenses', '/income',
                 '/budgets', '/budgets?tab=yearly', '/history', '/compare',
                 '/compare?preset=last_two', '/insights', '/accounts', '/categories',
-                '/reports', '/reports?period=year', '/investments',
-                '/investments?tab=performance', '/goals', '/health',
+                '/reports', '/reports?period=year', '/reports?view=digest',
+                '/investments', '/investments?tab=performance', '/goals', '/health',
                 '/notifications', '/settings', '/settings?tab=alerts',
-                '/import', '/bills', '/loans'
+                '/import', '/bills', '/loans', '/copilot', '/tax'
             ]
             for route in empty_routes:
                 resp = client.get(route)
@@ -954,10 +956,138 @@ def test_milestone4_transfers_csv_bills_loans():
                 db.session.commit()
 
 
+def test_milestone4_copilot_tax_sync_pwa():
+    # --- 1. Copilot Quick Capture & Grounded Q&A (Standard User) ---
+    with app.test_client() as client:
+        r = client.get('/login')
+        csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', r.get_data(as_text=True)).group(1)
+        lr = client.post('/login', data={
+            'csrf_token': csrf,
+            'email': 'user@personal.com',
+            'password': 'user123',
+            'role': 'user'
+        }, follow_redirects=True)
+        assert lr.status_code == 200
+        page_csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', lr.get_data(as_text=True)).group(1)
+
+        cp_get = client.get('/copilot')
+        assert cp_get.status_code == 200
+        assert 'Quick Capture' in cp_get.get_data(as_text=True)
+
+        # Parse expense sentence
+        p_exp = client.post('/copilot/parse-transaction', data={
+            'csrf_token': page_csrf,
+            'sentence': 'Paid 650 for electricity bill via UPI'
+        }, follow_redirects=True)
+        assert p_exp.status_code == 200
+        p_exp_html = p_exp.get_data(as_text=True)
+        assert 'value="650.0"' in p_exp_html
+        assert 'value="Utilities"' in p_exp_html
+        assert 'value="UPI"' in p_exp_html
+
+        # Parse income sentence
+        p_inc = client.post('/copilot/parse-transaction', data={
+            'csrf_token': page_csrf,
+            'sentence': 'Received 45000 salary via bank transfer'
+        }, follow_redirects=True)
+        assert p_inc.status_code == 200
+        p_inc_html = p_inc.get_data(as_text=True)
+        assert 'value="45000.0"' in p_inc_html
+        assert 'value="Salary"' in p_inc_html
+        assert 'value="Bank Transfer"' in p_inc_html
+
+        # Grounded Q&A across spending, bills, loans, health score
+        for question, expected_text in [
+            ('How much did I spend this year?', 'Cashflow Summary'),
+            ('What recurring bills are due soon?', 'Recurring Bills'),
+            ('What is my total loan debt and monthly EMI?', 'Loans &amp; EMI'),
+            ('What is my financial health and CIBIL score?', 'Overall Financial Health Score'),
+        ]:
+            qa_resp = client.post('/copilot/ask', data={
+                'csrf_token': page_csrf,
+                'question': question
+            }, follow_redirects=True)
+            assert qa_resp.status_code == 200
+            assert expected_text in qa_resp.get_data(as_text=True)
+
+        # --- 2a. Tax Estimator (Standard User: Old vs New Regime) ---
+        tax_u = client.get('/tax?gross_income=1500000&ded_80c=150000&ded_80d=25000&ded_hra_loan=100000')
+        assert tax_u.status_code == 200
+        tax_u_html = tax_u.get_data(as_text=True)
+        assert 'taxRegimeChart' in tax_u_html
+        assert 'New Tax Regime' in tax_u_html
+        assert 'Old Tax Regime' in tax_u_html
+
+        # --- 3. Offline-Safe Live Price & FX Sync (mocked network failure) ---
+        with patch('urllib.request.urlopen', side_effect=OSError('Offline test environment')):
+            rf_resp = client.post('/investments/refresh-prices', data={
+                'csrf_token': page_csrf
+            }, follow_redirects=True)
+            assert rf_resp.status_code == 200
+            assert 'unchanged or offline' in rf_resp.get_data(as_text=True)
+
+            fx_resp = client.post('/settings/sync-fx', data={
+                'csrf_token': page_csrf
+            }, follow_redirects=True)
+            assert fx_resp.status_code == 200
+            fx_html = fx_resp.get_data(as_text=True)
+            assert 'cached offline exchange rates' in fx_html
+            assert 'Cached FX Exchange Rates' in fx_html
+
+        # Optional SMTP helper returns False cleanly when env vars not set
+        assert send_email_optional('test@example.com', 'Test', 'Body') is False
+
+        # --- 4. Weekly Financial Digest & PWA Assets ---
+        dig_resp = client.get('/reports?view=digest')
+        assert dig_resp.status_code == 200
+        dig_html = dig_resp.get_data(as_text=True)
+        assert 'Weekly Financial Digest' in dig_html
+        assert '7-Day Income' in dig_html
+        assert '7-Day Expenses' in dig_html
+
+        man_resp = client.get('/static/manifest.json')
+        assert man_resp.status_code == 200
+        manifest_data = json.loads(man_resp.get_data(as_text=True))
+        assert manifest_data.get('short_name') == 'FinAxis'
+        assert manifest_data.get('display') == 'standalone'
+
+        sw_resp = client.get('/static/sw.js')
+        assert sw_resp.status_code == 200
+        assert 'finaxis-static' in sw_resp.get_data(as_text=True)
+
+    # --- 2b. GST Estimator & CSV Export (Shop Owner) ---
+    with app.test_client() as shop_client:
+        r = shop_client.get('/login')
+        csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', r.get_data(as_text=True)).group(1)
+        lr = shop_client.post('/login', data={
+            'csrf_token': csrf,
+            'email': 'shop@metrostore.com',
+            'password': 'shop123',
+            'role': 'shop_owner'
+        }, follow_redirects=True)
+        assert lr.status_code == 200
+
+        gst_resp = shop_client.get('/tax?gst_rate=18')
+        assert gst_resp.status_code == 200
+        gst_html = gst_resp.get_data(as_text=True)
+        assert 'Business GST Estimator' in gst_html
+        assert 'YTD Output GST (18%)' in gst_html
+        assert 'Estimated Input Tax Credit' in gst_html
+        assert 'YTD Net GST Payable' in gst_html
+
+        gst_csv = shop_client.get('/export/gst-csv?gst_rate=18')
+        assert gst_csv.status_code == 200
+        assert 'text/csv' in gst_csv.content_type
+        csv_text = gst_csv.get_data(as_text=True)
+        assert 'Output GST' in csv_text
+        assert 'Input Tax Credit (ITC)' in csv_text
+
+
 if __name__ == '__main__':
     test_fintech_platform()
     test_monthly_and_yearly_numeric_parity()
     test_yearly_budget_live_spend_and_zero_dummy()
     test_empty_account_safety()
     test_milestone4_transfers_csv_bills_loans()
+    test_milestone4_copilot_tax_sync_pwa()
     print("ALL TESTS PASSED")
