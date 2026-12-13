@@ -1,0 +1,185 @@
+{% extends "base_app.html" %}
+
+{% block title %}Import CSV Statement — FinAxis{% endblock %}
+
+{% block content %}
+<div class="module-page-container">
+  <div class="page-header-row">
+    <div>
+      <h2 class="page-title">Import Bank / UPI CSV Statement</h2>
+      <p class="page-subtitle">Upload a bank, credit card, or UPI CSV export — FinAxis auto-detects columns, auto-categorizes expenses, and skips duplicates.</p>
+    </div>
+    <div class="page-actions">
+      <a href="{{ url_for('expenses') }}" class="btn-secondary">View Expenses</a>
+      <a href="{{ url_for('accounts') }}" class="btn-secondary">Manage Accounts</a>
+    </div>
+  </div>
+
+  <div class="m4-two-col-layout">
+    <section class="chart-card">
+      <div class="chart-header">
+        <div>
+          <h3 class="chart-title">1. Upload CSV Statement</h3>
+          <p class="chart-subtitle">Supports standard CSV files up to 2 MB (works 100% locally, no external APIs)</p>
+        </div>
+      </div>
+
+      <form method="POST" action="{{ url_for('import_csv_preview') }}" enctype="multipart/form-data" class="m4-form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+
+        <div class="field-group">
+          <label for="csv-file-input" class="field-label">Select CSV Statement File *</label>
+          <input type="file" id="csv-file-input" name="csv_file" accept=".csv,text/csv" class="field-input" required />
+          <span class="field-hint">Auto-detects Date, Description/Narration, Amount (or separate Debit &amp; Credit), Category, and Payment Mode.</span>
+        </div>
+
+        <div class="field-group">
+          <label for="csv-account-select" class="field-label">Link to Account (Optional)</label>
+          <select id="csv-account-select" name="account_id" class="field-input">
+            <option value="">No account linked (ledger only)</option>
+            {% for a in accounts %}
+              <option value="{{ a.id }}" {% if selected_account_id == a.id %}selected{% endif %}>{{ a.name }} ({{ a.account_type }} &bull; {{ format_money(a.balance) }})</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div>
+          <button type="submit" class="btn-action-primary">Preview &amp; Auto-Categorize</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="chart-card">
+      <div class="chart-header">
+        <div>
+          <h3 class="chart-title">Supported CSV Examples</h3>
+          <p class="chart-subtitle">Either a single signed Amount column or separate Debit / Credit columns work automatically</p>
+        </div>
+      </div>
+      <div class="csv-format-box">
+        <div class="csv-format-label">Format A — Separate Debit &amp; Credit Columns</div>
+        <pre class="csv-code-snippet font-mono">Date,Description,Debit,Credit,Payment Mode
+2026-12-01,Swiggy Dinner Order,480.00,,UPI
+2026-12-02,Monthly Salary Deposit,,65000.00,Bank Transfer</pre>
+        <div class="csv-format-label">Format B — Single Signed Amount Column</div>
+        <pre class="csv-code-snippet font-mono">Date,Title,Amount,Category
+05/12/2026,Amazon Shopping,-1499.00,
+06/12/2026,Freelance Client Payout,12000.00,Freelance / Consulting</pre>
+      </div>
+    </section>
+  </div>
+
+  {% if preview %}
+    <section class="table-card m4-section-spacer">
+      <div class="table-card-header">
+        <div>
+          <h3 class="table-card-title">2. Review Parsed Transactions Before Importing</h3>
+          <p class="chart-subtitle">
+            Parsed <strong>{{ preview.total_parsed }}</strong> rows &bull;
+            <strong class="text-green">{{ preview.ready_count }}</strong> new &bull;
+            <strong class="text-warning">{{ preview.duplicate_count }}</strong> potential duplicate{{ '' if preview.duplicate_count == 1 else 's' }} unchecked
+            {% if preview.skipped_invalid > 0 %}
+              &bull; {{ preview.skipped_invalid }} invalid row{{ '' if preview.skipped_invalid == 1 else 's' }} skipped
+            {% endif %}
+          </p>
+        </div>
+        <div class="toolbar-actions-group">
+          <button type="button" class="btn-secondary" onclick="toggleAllImportRows(true)">Select New</button>
+          <button type="button" class="btn-secondary" onclick="toggleAllImportRows(false)">Unselect All</button>
+        </div>
+      </div>
+
+      <form method="POST" action="{{ url_for('import_csv_commit') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="rows_json" value="{{ rows_json }}" />
+
+        <div class="m4-commit-bar">
+          <div class="field-group" style="margin-bottom:0; min-width:260px;">
+            <label for="commit-account-select" class="field-label">Target Account for Import</label>
+            <select id="commit-account-select" name="account_id" class="field-input">
+              <option value="">No account linked (ledger only)</option>
+              {% for a in accounts %}
+                <option value="{{ a.id }}" {% if selected_account_id == a.id %}selected{% endif %}>{{ a.name }} ({{ format_money(a.balance) }})</option>
+              {% endfor %}
+            </select>
+          </div>
+          <button type="submit" class="btn-action-primary">Import Selected Transactions</button>
+        </div>
+
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="text-center" style="width:46px;">Import</th>
+                <th>Date</th>
+                <th>Description</th>
+                <th>Category</th>
+                <th>Type</th>
+                <th>Mode</th>
+                <th class="text-right">Amount</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for r in preview.rows %}
+                <tr class="{% if r.is_duplicate %}import-row-dup{% endif %}">
+                  <td class="text-center">
+                    <input
+                      type="checkbox"
+                      name="selected_rows"
+                      value="{{ r.row_idx }}"
+                      class="import-row-chk"
+                      data-dup="{{ '1' if r.is_duplicate else '0' }}"
+                      aria-label="Import row {{ r.title }}"
+                      {% if not r.is_duplicate %}checked{% endif %}
+                    />
+                  </td>
+                  <td class="font-mono text-sm">{{ r.date }}</td>
+                  <td><strong>{{ r.title }}</strong></td>
+                  <td>
+                    <span class="tag-category">{{ r.category }}</span>
+                    {% if r.auto_categorized %}
+                      <span class="badge-auto-cat">Auto</span>
+                    {% endif %}
+                  </td>
+                  <td>
+                    <span class="status-pill {% if r.txn_type == 'income' %}pill-completed{% else %}pill-at-risk{% endif %}">
+                      {{ r.txn_type|capitalize }}
+                    </span>
+                  </td>
+                  <td class="text-sm text-muted">{{ r.payment_mode }}</td>
+                  <td class="text-right font-mono font-bold {% if r.txn_type == 'income' %}text-green{% else %}text-danger{% endif %}">
+                    {% if r.txn_type == 'income' %}+{% else %}-{% endif %}{{ format_money(r.amount) }}
+                  </td>
+                  <td>
+                    {% if r.is_duplicate %}
+                      <span class="kpi-badge badge-warning">Duplicate Skipped</span>
+                    {% else %}
+                      <span class="kpi-badge badge-success">Ready</span>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </form>
+    </section>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  function toggleAllImportRows(selectNewOnly) {
+    var boxes = document.querySelectorAll('.import-row-chk');
+    for (var i = 0; i < boxes.length; i++) {
+      if (selectNewOnly) {
+        boxes[i].checked = boxes[i].dataset.dup !== '1';
+      } else {
+        boxes[i].checked = false;
+      }
+    }
+  }
+</script>
+{% endblock %}

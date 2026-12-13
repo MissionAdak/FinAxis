@@ -1,0 +1,299 @@
+{% extends "base_app.html" %}
+
+{% block title %}Recurring Bills &amp; Calendar — FinAxis{% endblock %}
+
+{% block content %}
+<div class="module-page-container">
+  <div class="page-header-row">
+    <div>
+      <h2 class="page-title">Recurring Bills &amp; Due-Date Calendar</h2>
+      <p class="page-subtitle">Track rent, utilities, subscriptions, and insurance in one schedule. Mark any bill paid in one click to log the expense and update your account.</p>
+    </div>
+    <div class="page-actions">
+      <a href="{{ url_for('insights') }}" class="btn-secondary">Auto-Detect on Insights</a>
+      <button type="button" class="btn-action-primary" onclick="openModal('modal-add-bill')">+ Add Recurring Bill</button>
+    </div>
+  </div>
+
+  <div class="m4-kpi-grid-4">
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <span class="kpi-label">Monthly Fixed Bills</span>
+        <span class="kpi-icon-pill icon-budget">M</span>
+      </div>
+      <div class="kpi-figure text-blue font-mono">{{ format_money(monthly_fixed_total) }}</div>
+      <div class="kpi-sub"><span>Active bills normalized per month</span></div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <span class="kpi-label">Due Within 7 Days</span>
+        <span class="kpi-icon-pill icon-outflow">!</span>
+      </div>
+      <div class="kpi-figure {% if due_soon_count > 0 %}text-danger{% else %}text-green{% endif %} font-mono">{{ format_money(due_soon_total) }}</div>
+      <div class="kpi-sub"><span>{{ due_soon_count }} {{ 'bill' if due_soon_count == 1 else 'bills' }} due soon or overdue</span></div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <span class="kpi-label">Paid This Month</span>
+        <span class="kpi-icon-pill icon-inflow">&#10003;</span>
+      </div>
+      <div class="kpi-figure text-green font-mono">{{ format_money(paid_this_month_total) }}</div>
+      <div class="kpi-sub"><span>{{ paid_this_month_count }} {{ 'bill' if paid_this_month_count == 1 else 'bills' }} settled in {{ cur_month_label }}</span></div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <span class="kpi-label">Annual Fixed Commitment</span>
+        <span class="kpi-icon-pill icon-budget">Y</span>
+      </div>
+      <div class="kpi-figure font-mono">{{ format_money(annual_fixed_total) }}</div>
+      <div class="kpi-sub"><span>Estimated yearly fixed outlay</span></div>
+    </div>
+  </div>
+
+  <div class="m4-bills-layout">
+    <section class="chart-card">
+      <div class="chart-header">
+        <div>
+          <h3 class="chart-title">{{ cur_month_label }} Due-Date Calendar</h3>
+          <p class="chart-subtitle">Highlighted days show active bills due this month</p>
+        </div>
+        <span class="kpi-badge badge-info font-mono">Today: {{ today_str }}</span>
+      </div>
+
+      <div class="bills-cal-weekdays">
+        <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
+      </div>
+      <div class="bills-cal-grid">
+        {% for cell in calendar_cells %}
+          <div class="bills-cal-cell {% if cell.day is none %}cal-empty{% endif %} {% if cell.is_today %}cal-today{% endif %} {% if cell.bills %}cal-has-bills{% endif %}">
+            {% if cell.day is not none %}
+              <div class="cal-day-num font-mono">{{ cell.day }}</div>
+              {% for cb in cell.bills[:2] %}
+                <div class="cal-bill-chip" title="{{ cb.title }} — {{ format_money(cb.amount) }}">
+                  {{ cb.title }}
+                </div>
+              {% endfor %}
+              {% if cell.bills|length > 2 %}
+                <div class="cal-bill-more">+{{ cell.bills|length - 2 }} more</div>
+              {% endif %}
+            {% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="chart-card">
+      <div class="chart-header">
+        <div>
+          <h3 class="chart-title">Upcoming Due Timeline</h3>
+          <p class="chart-subtitle">Next scheduled bills sorted by due date</p>
+        </div>
+      </div>
+
+      {% if upcoming_bills %}
+        <div class="bill-timeline-list">
+          {% for ub in upcoming_bills %}
+            {% set is_overdue = ub.next_due_date < today_str %}
+            {% set is_soon = (not is_overdue) and (ub.next_due_date <= soon_7_str) %}
+            <div class="bill-timeline-item {% if is_overdue %}bill-overdue{% elif is_soon %}bill-soon{% endif %}">
+              <div class="bill-tl-main">
+                <strong>{{ ub.title }}</strong>
+                <span class="text-xs text-muted">{{ ub.category }} &bull; {{ ub.frequency }} &bull; Due {{ ub.next_due_date }}</span>
+              </div>
+              <div class="bill-tl-right">
+                <span class="font-mono font-bold">{{ format_money(ub.amount) }}</span>
+                <form method="POST" action="{{ url_for('pay_recurring_bill', bill_id=ub.id) }}" style="display:inline;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn-budget-action">Mark Paid</button>
+                </form>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="empty-state-box">
+          <div class="empty-state-title">No upcoming bills scheduled</div>
+          <p class="empty-state-desc">Add your monthly rent, electricity, internet, or subscriptions to get due-date alerts and 1-click payment logging.</p>
+          <button type="button" class="btn-action-primary" onclick="openModal('modal-add-bill')">+ Add First Bill</button>
+        </div>
+      {% endif %}
+    </section>
+  </div>
+
+  <section class="table-card m4-section-spacer">
+    <div class="table-card-header">
+      <div>
+        <h3 class="table-card-title">All Recurring Bills</h3>
+        <p class="chart-subtitle">Active and paused bills — Mark Paid logs an expense and advances the next due date automatically</p>
+      </div>
+      <span class="table-card-badge">{{ bills|length }} {{ 'Bill' if bills|length == 1 else 'Bills' }}</span>
+    </div>
+
+    <div class="table-responsive">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Bill</th>
+            <th>Category</th>
+            <th>Frequency</th>
+            <th>Next Due</th>
+            <th>Account / Mode</th>
+            <th class="text-right">Amount</th>
+            <th>Status</th>
+            <th class="text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for b in bills %}
+            {% set is_overdue = b.is_active and b.next_due_date < today_str %}
+            {% set is_soon = b.is_active and (not is_overdue) and (b.next_due_date <= soon_7_str) %}
+            <tr class="{% if not b.is_active %}bill-row-paused{% endif %}">
+              <td>
+                <strong>{{ b.title }}</strong>
+                {% if b.last_paid_date %}
+                  <div class="text-xs text-muted">Last paid: {{ b.last_paid_date }}</div>
+                {% endif %}
+              </td>
+              <td><span class="tag-category">{{ b.category }}</span></td>
+              <td class="text-sm">{{ b.frequency }} (Day {{ b.due_day }})</td>
+              <td class="font-mono text-sm">{{ b.next_due_date }}</td>
+              <td class="text-sm text-muted">
+                {% if b.account %}{{ b.account.name }} &bull; {% endif %}{{ b.payment_mode }}
+              </td>
+              <td class="text-right font-mono font-bold">{{ format_money(b.amount) }}</td>
+              <td>
+                {% if not b.is_active %}
+                  <span class="status-pill pill-paused">Paused</span>
+                {% elif is_overdue %}
+                  <span class="status-pill pill-at-risk">Overdue</span>
+                {% elif is_soon %}
+                  <span class="status-pill pill-warning">Due Soon</span>
+                {% else %}
+                  <span class="status-pill pill-completed">Scheduled</span>
+                {% endif %}
+              </td>
+              <td class="text-right">
+                <div class="bill-actions-cell">
+                  {% if b.is_active %}
+                    <form method="POST" action="{{ url_for('pay_recurring_bill', bill_id=b.id) }}" style="display:inline;">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <button type="submit" class="btn-budget-action">Mark Paid</button>
+                    </form>
+                  {% endif %}
+                  <form method="POST" action="{{ url_for('toggle_recurring_bill', bill_id=b.id) }}" style="display:inline;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <button type="submit" class="btn-budget-action">{{ 'Pause' if b.is_active else 'Resume' }}</button>
+                  </form>
+                  <form method="POST" action="{{ url_for('delete_recurring_bill', bill_id=b.id) }}" style="display:inline;" data-confirm="Delete bill {{ b.title }}?" onsubmit="return confirm(this.dataset.confirm);">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <button type="submit" class="btn-budget-delete" aria-label="Delete bill">&times;</button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+          {% else %}
+            <tr>
+              <td colspan="8" class="empty-table-state">No recurring bills added yet. Click <strong>+ Add Recurring Bill</strong> above to start tracking your fixed bills.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<div id="modal-add-bill" class="modal-backdrop">
+  <div class="modal-dialog">
+    <div class="modal-header">
+      <div>
+        <h3 class="modal-title">Add Recurring Bill</h3>
+        <p class="modal-subtitle">Schedule a monthly, quarterly, or yearly fixed bill for easy 1-click payment.</p>
+      </div>
+      <button type="button" class="modal-close" onclick="closeModal('modal-add-bill')" aria-label="Close modal">&times;</button>
+    </div>
+
+    <form method="POST" action="{{ url_for('add_bill') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="modal-body">
+        <div class="field-group">
+          <label for="bill-title" class="field-label">Bill Name *</label>
+          <input type="text" id="bill-title" name="title" class="field-input" placeholder="e.g. Apartment Rent, Broadband Fiber, Netflix" required />
+        </div>
+
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="bill-category" class="field-label">Category *</label>
+            <select id="bill-category" name="category" class="field-input" required>
+              {% for cat in expense_category_options %}
+                <option value="{{ cat }}">{{ cat }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="bill-amount" class="field-label">Amount ({{ currency_symbol }}) *</label>
+            <div class="input-with-prefix">
+              <span class="input-prefix font-bold">{{ currency_symbol }}</span>
+              <input type="number" step="0.01" min="0.01" id="bill-amount" name="amount" class="field-input prefix-padded font-mono" placeholder="0.00" required />
+            </div>
+          </div>
+        </div>
+
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="bill-freq" class="field-label">Frequency</label>
+            <select id="bill-freq" name="frequency" class="field-input">
+              <option value="Monthly">Monthly</option>
+              <option value="Quarterly">Quarterly</option>
+              <option value="Yearly">Yearly</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="bill-due-day" class="field-label">Due Day of Month (1–28) *</label>
+            <input type="number" id="bill-due-day" name="due_day" min="1" max="28" value="5" class="field-input font-mono" required />
+          </div>
+        </div>
+
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="bill-next-due" class="field-label">Next Due Date (Optional)</label>
+            <input type="date" id="bill-next-due" name="next_due_date" class="field-input font-mono" />
+          </div>
+          <div class="field-group">
+            <label for="bill-mode" class="field-label">Payment Method</label>
+            <select id="bill-mode" name="payment_mode" class="field-input">
+              <option value="UPI">UPI</option>
+              <option value="Bank Transfer">Bank Transfer</option>
+              <option value="Credit Card">Credit Card</option>
+              <option value="Debit Card">Debit Card</option>
+              <option value="Cash">Cash</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="bill-account" class="field-label">Pay From Account (Optional)</label>
+          <select id="bill-account" name="account_id" class="field-input">
+            <option value="">No account linked</option>
+            {% for a in accounts %}
+              <option value="{{ a.id }}">{{ a.name }} ({{ format_money(a.balance) }})</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="bill-notes" class="field-label">Notes (Optional)</label>
+          <input type="text" id="bill-notes" name="notes" class="field-input" placeholder="Auto-debit account, provider ID, etc." />
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" onclick="closeModal('modal-add-bill')">Cancel</button>
+        <button type="submit" class="btn-primary btn-auto-width">Save Recurring Bill</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

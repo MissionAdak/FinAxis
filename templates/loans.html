@@ -1,0 +1,565 @@
+{% extends "base_app.html" %}
+
+{% block title %}Loans &amp; EMI Tracker — FinAxis{% endblock %}
+
+{% block content %}
+<div class="module-page-container">
+  <div class="page-header-row">
+    <div>
+      <h2 class="page-title">Loans, Debt &amp; EMI Payoff Tracker</h2>
+      <p class="page-subtitle">Track every loan balance, split EMI payments into interest vs. principal, and compare Snowball vs. Avalanche payoff strategies.</p>
+    </div>
+    <div class="page-actions">
+      <button type="button" class="btn-action-primary" onclick="openModal('modal-add-loan')">+ Add Loan</button>
+    </div>
+  </div>
+
+  <div class="m4-kpi-grid-4">
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <span class="kpi-label">Total Outstanding Debt</span>
+        <span class="kpi-icon-pill icon-outflow">D</span>
+      </div>
+      <div class="kpi-figure {% if total_outstanding > 0 %}text-danger{% else %}text-green{% endif %} font-mono">{{ format_money(total_outstanding) }}</div>
+      <div class="kpi-sub"><span>Across {{ active_loans_count }} active {{ 'loan' if active_loans_count == 1 else 'loans' }}</span></div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <span class="kpi-label">Total Monthly EMI</span>
+        <span class="kpi-icon-pill icon-budget">E</span>
+      </div>
+      <div class="kpi-figure text-blue font-mono">{{ format_money(total_monthly_emi) }}</div>
+      <div class="kpi-sub"><span>Combined monthly EMI obligation</span></div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <span class="kpi-label">Weighted Avg Interest Rate</span>
+        <span class="kpi-icon-pill icon-outflow">%</span>
+      </div>
+      <div class="kpi-figure font-mono">{{ weighted_rate }}%</div>
+      <div class="kpi-sub"><span>Balance-weighted annual rate</span></div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <span class="kpi-label">Debt-Free Target</span>
+        <span class="kpi-icon-pill icon-inflow">&#10003;</span>
+      </div>
+      <div class="kpi-figure text-green font-mono">{{ debt_free_label }}</div>
+      <div class="kpi-sub">
+        {% if base_months > 0 %}
+          <span>~{{ base_months }} {{ 'month' if base_months == 1 else 'months' }} at current EMI</span>
+        {% else %}
+          <span>No remaining loan tenure</span>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <section class="table-card m4-section-spacer">
+    <div class="table-card-header">
+      <div>
+        <h3 class="table-card-title">Your Active &amp; Paid Loans</h3>
+        <p class="chart-subtitle">Click Record EMI / Extra Payment to split principal vs. interest and log the expense automatically</p>
+      </div>
+      <span class="table-card-badge">{{ loans|length }} {{ 'Loan' if loans|length == 1 else 'Loans' }}</span>
+    </div>
+
+    {% if loans %}
+      <div class="loans-cards-grid">
+        {% for ln in loans %}
+          <div class="loan-card">
+            <div class="loan-card-top">
+              <div>
+                <div class="loan-card-name">{{ ln.loan_name }}</div>
+                <div class="text-xs text-muted">{{ ln.loan_type }} Loan &bull; {{ ln.interest_rate }}% p.a. &bull; EMI Day {{ ln.due_day }}</div>
+              </div>
+              <span class="status-pill {% if ln.remaining_balance <= 0 %}pill-completed{% else %}pill-warning{% endif %}">
+                {% if ln.remaining_balance <= 0 %}Paid Off{% else %}{{ ln.payoff_pct }}% Paid{% endif %}
+              </span>
+            </div>
+
+            <div class="loan-metrics-row">
+              <div>
+                <div class="loan-metric-label">Remaining Balance</div>
+                <div class="loan-metric-val font-mono {% if ln.remaining_balance > 0 %}text-danger{% else %}text-green{% endif %}">{{ format_money(ln.remaining_balance) }}</div>
+              </div>
+              <div>
+                <div class="loan-metric-label">Monthly EMI</div>
+                <div class="loan-metric-val font-mono text-blue">{{ format_money(ln.emi_amount if ln.emi_amount > 0 else ln.calculated_emi) }}</div>
+              </div>
+              <div>
+                <div class="loan-metric-label">Est. Interest Left</div>
+                <div class="loan-metric-val font-mono">{{ format_money(ln.estimated_total_interest_left) }}</div>
+              </div>
+            </div>
+
+            <div class="budget-bar-track">
+              <div class="budget-bar-fill fill-blue" data-width="{{ ln.payoff_pct }}"></div>
+            </div>
+
+            <div class="loan-card-footer">
+              <span class="text-xs text-muted">
+                Principal paid: <strong class="font-mono">{{ format_money(ln.paid_principal) }}</strong> / {{ format_money(ln.principal_amount) }}
+                {% if ln.remaining_balance > 0 %} &bull; ~{{ ln.estimated_remaining_months }} mos left{% endif %}
+              </span>
+              <div class="budget-card-actions">
+                {% if ln.remaining_balance > 0 %}
+                  <button
+                    type="button"
+                    class="btn-budget-action"
+                    data-loan-id="{{ ln.id }}"
+                    data-loan-name="{{ ln.loan_name }}"
+                    data-emi="{{ ln.emi_amount if ln.emi_amount > 0 else ln.calculated_emi }}"
+                    data-balance="{{ ln.remaining_balance }}"
+                    data-rate="{{ ln.interest_rate }}"
+                    data-account-id="{{ ln.account_id or '' }}"
+                    onclick="openPayEmiModal(this)"
+                  >Record EMI</button>
+                {% endif %}
+                <form method="POST" action="{{ url_for('delete_loan', loan_id=ln.id) }}" style="display:inline;" data-confirm="Remove loan {{ ln.loan_name }}?" onsubmit="return confirm(this.dataset.confirm);">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn-budget-delete" aria-label="Delete loan">&times;</button>
+                </form>
+              </div>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state-box">
+        <div class="empty-state-title">No loans tracked yet</div>
+        <p class="empty-state-desc">Add a Home, Car, Education, Personal, or Business loan to track EMI schedules, principal payoff progress, and Snowball vs. Avalanche savings.</p>
+        <button type="button" class="btn-action-primary" onclick="openModal('modal-add-loan')">+ Add Your First Loan</button>
+      </div>
+    {% endif %}
+  </section>
+
+  {% if payoff_sim.has_data %}
+    <div class="charts-grid-two m4-section-spacer">
+      <section class="chart-card">
+        <div class="chart-header">
+          <div>
+            <h3 class="chart-title">
+              Snowball vs. Avalanche Payoff Simulator
+              <button type="button" class="help-tip" data-tip="Snowball puts extra monthly money toward your smallest loan balance first for quick wins. Avalanche targets your highest interest rate first to save the maximum interest." aria-label="About Snowball vs Avalanche">?</button>
+            </h3>
+            <p class="chart-subtitle">Simulated with +{{ format_money(payoff_sim.extra_monthly) }}/mo extra payment</p>
+          </div>
+        </div>
+
+        <div class="strategy-compare-grid">
+          <div class="strategy-pill-card">
+            <span class="strategy-tag">Snowball (Smallest Balance First)</span>
+            <div class="strategy-stat font-mono text-blue">{{ payoff_sim.snowball.months }} mos</div>
+            <div class="text-xs text-muted">
+              Saves <strong>{{ payoff_sim.snowball.months_saved }} mos</strong> &bull;
+              <strong class="text-green">{{ format_money(payoff_sim.snowball.interest_saved) }}</strong> interest
+            </div>
+          </div>
+          <div class="strategy-pill-card strategy-highlight">
+            <span class="strategy-tag">Avalanche (Highest Rate First)</span>
+            <div class="strategy-stat font-mono text-green">{{ payoff_sim.avalanche.months }} mos</div>
+            <div class="text-xs text-muted">
+              Saves <strong>{{ payoff_sim.avalanche.months_saved }} mos</strong> &bull;
+              <strong class="text-green">{{ format_money(payoff_sim.avalanche.interest_saved) }}</strong> interest
+            </div>
+          </div>
+        </div>
+
+        <div class="line-chart-container" style="height:260px;">
+          <canvas
+            id="debtPayoffChart"
+            data-labels="{{ payoff_sim.chart_labels|tojson|forceescape }}"
+            data-snowball="{{ payoff_sim.snowball_series|tojson|forceescape }}"
+            data-avalanche="{{ payoff_sim.avalanche_series|tojson|forceescape }}"
+            data-baseline="{{ payoff_sim.baseline_series|tojson|forceescape }}"
+            data-currency="{{ currency_symbol }}"
+          ></canvas>
+        </div>
+      </section>
+
+      <section
+        class="chart-card"
+        id="prepayment-calc-card"
+        data-loans="{{ js_loans_payload|tojson|forceescape }}"
+        data-currency="{{ currency_symbol }}"
+      >
+        <div class="chart-header">
+          <div>
+            <h3 class="chart-title">Interactive Prepayment Calculator</h3>
+            <p class="chart-subtitle">Slide an extra monthly payment to see instant months &amp; interest saved</p>
+          </div>
+        </div>
+
+        <div class="planner-inputs-stack">
+          <div class="form-group">
+            <div class="slider-label-row">
+              <label for="prepay-extra-num" class="form-label">Extra Monthly Prepayment ({{ currency_symbol }})</label>
+              <span class="slider-readout font-mono" id="prepay-extra-readout">{{ format_money(payoff_sim.extra_monthly) }}/mo</span>
+            </div>
+            <div class="slider-input-pair">
+              <input
+                type="range"
+                id="prepay-extra-slider"
+                class="planner-range-slider"
+                min="0"
+                max="{{ [total_monthly_emi * 2, 50000]|max|round(0)|int }}"
+                step="50"
+                value="{{ payoff_sim.extra_monthly|round(0)|int }}"
+                oninput="syncPrepayExtra('slider')"
+                aria-label="Extra monthly prepayment slider"
+              />
+              <input
+                type="number"
+                id="prepay-extra-num"
+                class="form-control font-mono slider-num-input"
+                min="0"
+                step="50"
+                value="{{ payoff_sim.extra_monthly|round(0)|int }}"
+                oninput="syncPrepayExtra('input')"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="planner-output-cards">
+          <div class="calc-out-card">
+            <span class="calc-out-label">New Payoff Time</span>
+            <strong class="calc-out-val font-mono text-blue" id="prepay-out-months">{{ payoff_sim.avalanche.months }} mos</strong>
+          </div>
+          <div class="calc-out-card">
+            <span class="calc-out-label">Months Saved</span>
+            <strong class="calc-out-val font-mono text-green" id="prepay-out-saved-months">{{ payoff_sim.avalanche.months_saved }} mos</strong>
+          </div>
+          <div class="calc-out-card">
+            <span class="calc-out-label">Interest Saved</span>
+            <strong class="calc-out-val font-mono text-green" id="prepay-out-saved-int">{{ format_money(payoff_sim.avalanche.interest_saved) }}</strong>
+          </div>
+        </div>
+
+        <p class="text-xs text-muted" style="margin-top:14px;" id="prepay-summary-note">
+          Uses the Avalanche method (highest interest rate first) to calculate maximum possible interest savings across your active loans.
+        </p>
+      </section>
+    </div>
+  {% endif %}
+</div>
+
+<div id="modal-add-loan" class="modal-backdrop">
+  <div class="modal-dialog">
+    <div class="modal-header">
+      <div>
+        <h3 class="modal-title">Add Loan / Debt</h3>
+        <p class="modal-subtitle">Leave Monthly EMI blank to auto-calculate using the standard reducing-balance EMI formula.</p>
+      </div>
+      <button type="button" class="modal-close" onclick="closeModal('modal-add-loan')" aria-label="Close modal">&times;</button>
+    </div>
+
+    <form method="POST" action="{{ url_for('add_loan') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="modal-body">
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="loan-name" class="field-label">Loan Name *</label>
+            <input type="text" id="loan-name" name="loan_name" class="field-input" placeholder="e.g. HDFC Home Loan, Car EMI" required />
+          </div>
+          <div class="field-group">
+            <label for="loan-type" class="field-label">Loan Type</label>
+            <select id="loan-type" name="loan_type" class="field-input">
+              {% for lt in loan_types %}
+                <option value="{{ lt }}">{{ lt }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="loan-principal" class="field-label">Principal Amount ({{ currency_symbol }}) *</label>
+            <input type="number" step="0.01" min="1" id="loan-principal" name="principal_amount" class="field-input font-mono" placeholder="500000" required />
+          </div>
+          <div class="field-group">
+            <label for="loan-remaining" class="field-label">Remaining Balance ({{ currency_symbol }})</label>
+            <input type="number" step="0.01" min="0" id="loan-remaining" name="remaining_balance" class="field-input font-mono" placeholder="Leave blank = principal" />
+          </div>
+        </div>
+
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="loan-rate" class="field-label">Interest Rate (% p.a.) *</label>
+            <input type="number" step="0.01" min="0" max="100" id="loan-rate" name="interest_rate" class="field-input font-mono" value="9.5" required />
+          </div>
+          <div class="field-group">
+            <label for="loan-tenure" class="field-label">Tenure (Months) *</label>
+            <input type="number" min="1" max="480" id="loan-tenure" name="tenure_months" class="field-input font-mono" value="60" required />
+          </div>
+        </div>
+
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="loan-emi" class="field-label">Monthly EMI (Optional)</label>
+            <input type="number" step="0.01" min="0" id="loan-emi" name="emi_amount" class="field-input font-mono" placeholder="Auto-calculated if blank" />
+          </div>
+          <div class="field-group">
+            <label for="loan-due-day" class="field-label">EMI Due Day (1–28)</label>
+            <input type="number" min="1" max="28" id="loan-due-day" name="due_day" class="field-input font-mono" value="5" required />
+          </div>
+        </div>
+
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="loan-start" class="field-label">Start Date *</label>
+            <input type="date" id="loan-start" name="start_date" class="field-input font-mono" value="{{ today_str }}" required />
+          </div>
+          <div class="field-group">
+            <label for="loan-account" class="field-label">Auto-Debit Account (Optional)</label>
+            <select id="loan-account" name="account_id" class="field-input">
+              <option value="">No account linked</option>
+              {% for a in accounts %}
+                <option value="{{ a.id }}">{{ a.name }} ({{ format_money(a.balance) }})</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="loan-notes" class="field-label">Notes (Optional)</label>
+          <input type="text" id="loan-notes" name="notes" class="field-input" placeholder="Lender name, loan reference number, etc." />
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" onclick="closeModal('modal-add-loan')">Cancel</button>
+        <button type="submit" class="btn-primary btn-auto-width">Save Loan</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="modal-pay-emi" class="modal-backdrop">
+  <div class="modal-dialog">
+    <div class="modal-header">
+      <div>
+        <h3 class="modal-title" id="pay-emi-title">Record EMI / Extra Payment</h3>
+        <p class="modal-subtitle">Splits interest vs. principal automatically and applies extra prepayment 100% to principal.</p>
+      </div>
+      <button type="button" class="modal-close" onclick="closeModal('modal-pay-emi')" aria-label="Close modal">&times;</button>
+    </div>
+
+    <form id="pay-emi-form" method="POST" action="{{ url_for('loans') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="modal-body">
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="pay-emi-amount" class="field-label">Regular EMI ({{ currency_symbol }}) *</label>
+            <input type="number" step="0.01" min="0" id="pay-emi-amount" name="emi_payment" class="field-input font-mono" required />
+          </div>
+          <div class="field-group">
+            <label for="pay-extra-amount" class="field-label">Extra Principal Prepayment</label>
+            <input type="number" step="0.01" min="0" id="pay-extra-amount" name="extra_prepayment" class="field-input font-mono" value="0" />
+          </div>
+        </div>
+
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="pay-emi-date" class="field-label">Payment Date *</label>
+            <input type="date" id="pay-emi-date" name="date" class="field-input font-mono" value="{{ today_str }}" required />
+          </div>
+          <div class="field-group">
+            <label for="pay-emi-account" class="field-label">Pay From Account</label>
+            <select id="pay-emi-account" name="account_id" class="field-input">
+              <option value="">No account linked</option>
+              {% for a in accounts %}
+                <option value="{{ a.id }}">{{ a.name }} ({{ format_money(a.balance) }})</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" onclick="closeModal('modal-pay-emi')">Cancel</button>
+        <button type="submit" class="btn-primary btn-auto-width">Record Payment</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  function openPayEmiModal(btn) {
+    var form = document.getElementById('pay-emi-form');
+    var titleEl = document.getElementById('pay-emi-title');
+    var emiInput = document.getElementById('pay-emi-amount');
+    var extraInput = document.getElementById('pay-extra-amount');
+    var accSelect = document.getElementById('pay-emi-account');
+    if (!form || !btn) return;
+
+    form.action = '/loans/' + btn.dataset.loanId + '/pay-emi';
+    if (titleEl) titleEl.textContent = 'Record EMI — ' + (btn.dataset.loanName || 'Loan');
+    if (emiInput) emiInput.value = btn.dataset.emi || '0';
+    if (extraInput) extraInput.value = '0';
+    if (accSelect) accSelect.value = btn.dataset.accountId || '';
+    openModal('modal-pay-emi');
+  }
+
+  function formatLoanMoney(val, sym) {
+    var num = Number.isFinite(val) ? Math.abs(val) : 0;
+    return (val < 0 ? '-' : '') + sym + num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function applyClientLoanMonth(items, extraMonthly) {
+    var monthInt = 0;
+    var pool = Math.max(0, extraMonthly);
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.balance <= 0.01) {
+        if (extraMonthly > 0) pool += it.emi;
+        continue;
+      }
+      var interest = it.balance * (it.rate / 1200);
+      monthInt += interest;
+      var due = it.balance + interest;
+      var pay = Math.min(due, it.emi);
+      it.balance = Math.max(0, it.balance - Math.max(0, pay - interest));
+      if (extraMonthly > 0 && it.emi > due) pool += (it.emi - due);
+    }
+    if (pool > 0.01) {
+      var sorted = items.slice().sort(function(a, b) { return b.rate - a.rate; });
+      for (var j = 0; j < sorted.length; j++) {
+        if (sorted[j].balance <= 0.01 || pool <= 0.01) continue;
+        var extra = Math.min(sorted[j].balance, pool);
+        sorted[j].balance = Math.max(0, sorted[j].balance - extra);
+        pool -= extra;
+      }
+    }
+    return monthInt;
+  }
+
+  function simulateClientAvalanche(loansData, extraMonthly) {
+    var items = loansData.map(function(l) {
+      return { balance: Math.max(0, Number(l.balance) || 0), rate: Math.max(0, Number(l.rate) || 0), emi: Math.max(1, Number(l.emi) || 1) };
+    });
+    var months = 0;
+    var totalInt = 0;
+    while (months < 360 && items.some(function(x) { return x.balance > 0.01; })) {
+      totalInt += applyClientLoanMonth(items, extraMonthly);
+      months += 1;
+    }
+    return { months: months, totalInterest: Math.round(totalInt * 100) / 100 };
+  }
+
+  function syncPrepayExtra(source) {
+    var slider = document.getElementById('prepay-extra-slider');
+    var numInput = document.getElementById('prepay-extra-num');
+    if (!slider || !numInput) return;
+    if (source === 'slider') {
+      numInput.value = slider.value;
+    } else {
+      slider.value = String(Math.min(Number(slider.max) || 50000, Math.max(0, Number.parseFloat(numInput.value) || 0)));
+    }
+    recalcPrepaymentSim();
+  }
+
+  function recalcPrepaymentSim() {
+    var card = document.getElementById('prepayment-calc-card');
+    var numInput = document.getElementById('prepay-extra-num');
+    if (!card || !numInput) return;
+
+    var loansData = JSON.parse(card.dataset.loans || '[]');
+    if (!loansData.length) return;
+    var sym = card.dataset.currency || '$';
+    var extra = Math.max(0, Number.parseFloat(numInput.value) || 0);
+
+    var base = simulateClientAvalanche(loansData, 0);
+    var boosted = simulateClientAvalanche(loansData, extra);
+    var savedMonths = Math.max(0, base.months - boosted.months);
+    var savedInt = Math.max(0, Math.round((base.totalInterest - boosted.totalInterest) * 100) / 100);
+
+    var readout = document.getElementById('prepay-extra-readout');
+    var outMos = document.getElementById('prepay-out-months');
+    var outSavedMos = document.getElementById('prepay-out-saved-months');
+    var outSavedInt = document.getElementById('prepay-out-saved-int');
+
+    if (readout) readout.textContent = formatLoanMoney(extra, sym) + '/mo';
+    if (outMos) outMos.textContent = boosted.months + ' mos';
+    if (outSavedMos) outSavedMos.textContent = savedMonths + ' mos';
+    if (outSavedInt) outSavedInt.textContent = formatLoanMoney(savedInt, sym);
+  }
+
+  function initDebtPayoffChart() {
+    var el = document.getElementById('debtPayoffChart');
+    if (!el || typeof Chart === 'undefined') return;
+    var isDark = document.documentElement.dataset.theme === 'dark';
+    var gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+    var textColor = isDark ? '#94a3b8' : '#64748b';
+    var sym = el.dataset.currency || '$';
+
+    new Chart(el, {
+      type: 'line',
+      data: {
+        labels: JSON.parse(el.dataset.labels || '[]'),
+        datasets: [
+          {
+            label: 'Avalanche (Highest Rate First)',
+            data: JSON.parse(el.dataset.avalanche || '[]'),
+            borderColor: '#10b981',
+            backgroundColor: 'rgba(16, 185, 129, 0.12)',
+            borderWidth: 3,
+            tension: 0.25,
+            fill: false,
+            pointRadius: 2
+          },
+          {
+            label: 'Snowball (Smallest Balance First)',
+            data: JSON.parse(el.dataset.snowball || '[]'),
+            borderColor: '#2563eb',
+            borderWidth: 2.5,
+            borderDash: [5, 4],
+            tension: 0.25,
+            fill: false,
+            pointRadius: 2
+          },
+          {
+            label: 'Baseline (Current EMI Only)',
+            data: JSON.parse(el.dataset.baseline || '[]'),
+            borderColor: '#94a3b8',
+            borderWidth: 1.5,
+            borderDash: [2, 3],
+            tension: 0.25,
+            fill: false,
+            pointRadius: 0
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { position: 'bottom', labels: { color: textColor, boxWidth: 12 } }
+        },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: textColor } },
+          y: {
+            beginAtZero: true,
+            grid: { color: gridColor },
+            ticks: {
+              color: textColor,
+              callback: function(v) { return sym + Number(v).toLocaleString(); }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', function() {
+    initDebtPayoffChart();
+    recalcPrepaymentSim();
+  });
+</script>
+{% endblock %}

@@ -55,6 +55,8 @@ class User(UserMixin, BaseModel):
     portfolio_history     = db.relationship('PortfolioHistory', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
     goals                 = db.relationship('Goal', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
     notifications         = db.relationship('Notification', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
+    recurring_bills       = db.relationship('RecurringBill', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
+    loans                 = db.relationship('Loan', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
 
     @property
     def role_title(self):
@@ -95,7 +97,8 @@ class Account(BaseModel):
     account_type = db.Column(db.String(50), default='Bank')
     balance      = db.Column(db.Float, default=0.0)
 
-    transactions = db.relationship('Transaction', backref='account', lazy=True)
+    transactions       = db.relationship('Transaction', foreign_keys='Transaction.account_id', backref='account', lazy=True)
+    incoming_transfers = db.relationship('Transaction', foreign_keys='Transaction.to_account_id', backref='to_account', lazy=True)
 
     def __repr__(self):
         return f'<Account {self.name} ({self.account_type}): {self.balance}>'
@@ -104,10 +107,11 @@ class Account(BaseModel):
 class Transaction(BaseModel):
     __tablename__ = 'transactions'
 
-    id           = db.Column(db.Integer, primary_key=True)
-    user_id      = db.Column(db.Integer, db.ForeignKey(USERS_ID_FK), nullable=False)
-    account_id   = db.Column(db.Integer, db.ForeignKey('accounts.id'), nullable=True)
-    title        = db.Column(db.String(150), nullable=False)
+    id            = db.Column(db.Integer, primary_key=True)
+    user_id       = db.Column(db.Integer, db.ForeignKey(USERS_ID_FK), nullable=False)
+    account_id    = db.Column(db.Integer, db.ForeignKey('accounts.id'), nullable=True)
+    to_account_id = db.Column(db.Integer, db.ForeignKey('accounts.id'), nullable=True)
+    title         = db.Column(db.String(150), nullable=False)
     category     = db.Column(db.String(80), nullable=False)
     amount       = db.Column(db.Float, nullable=False)
     txn_type     = db.Column(db.String(20), nullable=False)
@@ -390,3 +394,149 @@ class Notification(BaseModel):
 
     def __repr__(self):
         return f'<Notification {self.id} ({self.category}/{self.severity}): {self.title}>'
+
+
+class RecurringBill(BaseModel):
+    __tablename__ = 'recurring_bills'
+
+    id             = db.Column(db.Integer, primary_key=True)
+    user_id        = db.Column(db.Integer, db.ForeignKey(USERS_ID_FK), nullable=False)
+    title          = db.Column(db.String(150), nullable=False)
+    category       = db.Column(db.String(80), nullable=False)
+    amount         = db.Column(db.Float, nullable=False)
+    payment_mode   = db.Column(db.String(50), default='UPI')
+    account_id     = db.Column(db.Integer, db.ForeignKey('accounts.id'), nullable=True)
+    due_day        = db.Column(db.Integer, nullable=False, default=1)
+    frequency      = db.Column(db.String(20), nullable=False, default='Monthly')
+    next_due_date  = db.Column(db.String(20), nullable=False)
+    last_paid_date = db.Column(db.String(20), nullable=True)
+    is_active      = db.Column(db.Boolean, default=True, nullable=False)
+    notes          = db.Column(db.String(250), nullable=True)
+    created_at     = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    account        = db.relationship('Account', lazy=True)
+
+    @property
+    def monthly_equivalent(self):
+        amt = float(self.amount or 0.0)
+        if self.frequency == 'Quarterly':
+            return round(amt / 3.0, 2)
+        if self.frequency == 'Yearly':
+            return round(amt / 12.0, 2)
+        return round(amt, 2)
+
+    @property
+    def annual_equivalent(self):
+        amt = float(self.amount or 0.0)
+        if self.frequency == 'Quarterly':
+            return round(amt * 4.0, 2)
+        if self.frequency == 'Yearly':
+            return round(amt, 2)
+        return round(amt * 12.0, 2)
+
+    def __repr__(self):
+        return f'<RecurringBill {self.title} ({self.frequency}): {self.amount}>'
+
+
+class Loan(BaseModel):
+    __tablename__ = 'loans'
+
+    id                = db.Column(db.Integer, primary_key=True)
+    user_id           = db.Column(db.Integer, db.ForeignKey(USERS_ID_FK), nullable=False)
+    loan_name         = db.Column(db.String(150), nullable=False)
+    loan_type         = db.Column(db.String(40), nullable=False, default='Personal')
+    principal_amount  = db.Column(db.Float, nullable=False)
+    remaining_balance = db.Column(db.Float, nullable=False)
+    interest_rate     = db.Column(db.Float, nullable=False, default=0.0)
+    tenure_months     = db.Column(db.Integer, nullable=False, default=12)
+    emi_amount        = db.Column(db.Float, nullable=False, default=0.0)
+    start_date        = db.Column(db.String(20), nullable=False)
+    due_day           = db.Column(db.Integer, nullable=False, default=5)
+    account_id        = db.Column(db.Integer, db.ForeignKey('accounts.id'), nullable=True)
+    notes             = db.Column(db.String(250), nullable=True)
+    created_at        = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    account           = db.relationship('Account', lazy=True)
+
+    @property
+    def paid_principal(self):
+        principal = float(self.principal_amount or 0.0)
+        rem = float(self.remaining_balance or 0.0)
+        return round(max(0.0, principal - rem), 2)
+
+    @property
+    def payoff_pct(self):
+        principal = float(self.principal_amount or 0.0)
+        rem = float(self.remaining_balance or 0.0)
+        if rem <= 0.0:
+            return 100.0
+        if principal <= 0.0:
+            return 0.0
+        return min(100.0, max(0.0, round((self.paid_principal / principal) * 100.0, 1)))
+
+    @property
+    def calculated_emi(self):
+        p = max(0.0, float(self.principal_amount or 0.0))
+        n = max(1, int(self.tenure_months or 1))
+        r = max(0.0, float(self.interest_rate or 0.0)) / 1200.0
+        if p <= 0.0:
+            return 0.0
+        if r <= 0.0:
+            return round(p / n, 2)
+        factor = (1.0 + r) ** n
+        denom = factor - 1.0
+        if denom <= 0.0:
+            return round(p / n, 2)
+        return round((p * r * factor) / denom, 2)
+
+    def _simulate_payoff(self):
+        bal = max(0.0, float(self.remaining_balance or 0.0))
+        if bal <= 0.0:
+            return 0, 0.0
+        emi = float(self.emi_amount or 0.0)
+        if emi <= 0.0:
+            emi = self.calculated_emi
+        if emi <= 0.0:
+            return 0, 0.0
+        r = max(0.0, float(self.interest_rate or 0.0)) / 1200.0
+        months = 0
+        total_interest = 0.0
+        max_months = 600
+        while bal > 0.01 and months < max_months:
+            interest = bal * r
+            principal_pay = emi - interest
+            if principal_pay <= 0.0:
+                return max_months, round(total_interest + (interest * (max_months - months)), 2)
+            if principal_pay >= bal:
+                total_interest += interest
+                bal = 0.0
+            else:
+                total_interest += interest
+                bal -= principal_pay
+            months += 1
+        return months, round(total_interest, 2)
+
+    @property
+    def estimated_remaining_months(self):
+        months, _ = self._simulate_payoff()
+        return months
+
+    @property
+    def estimated_total_interest_left(self):
+        _, total_interest = self._simulate_payoff()
+        return total_interest
+
+    def __repr__(self):
+        return f'<Loan {self.loan_name} ({self.loan_type}): {self.remaining_balance}>'
+
+
+class FxRateCache(BaseModel):
+    __tablename__ = 'fx_rate_cache'
+
+    id            = db.Column(db.Integer, primary_key=True)
+    currency_code = db.Column(db.String(10), unique=True, nullable=False)
+    rate_from_usd = db.Column(db.Float, nullable=False)
+    updated_at    = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    def __repr__(self):
+        return f'<FxRateCache {self.currency_code}: {self.rate_from_usd}>'

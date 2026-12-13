@@ -181,6 +181,7 @@
               <th class="text-center">Months</th>
               <th class="text-right">Monthly Avg</th>
               <th class="text-right">Est. Yearly</th>
+              <th class="text-right">Action</th>
             </tr>
           </thead>
           <tbody>
@@ -191,10 +192,26 @@
                 <td class="text-center font-mono">{{ r.months_seen }}</td>
                 <td class="text-right font-mono font-bold">{{ format_money(r.avg_amount) }}</td>
                 <td class="text-right font-mono text-muted">{{ format_money(r.estimated_annual_cost) }}/yr</td>
+                <td class="text-right">
+                  {% if r.title.strip().lower() in tracked_bill_titles %}
+                    <a href="{{ url_for('bills') }}" class="kpi-badge badge-success" style="text-decoration:none;">&#10003; Tracked</a>
+                  {% else %}
+                    <form method="POST" action="{{ url_for('add_bill') }}" style="display:inline;">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="title" value="{{ r.title }}" />
+                      <input type="hidden" name="category" value="{{ r.category }}" />
+                      <input type="hidden" name="amount" value="{{ r.avg_amount }}" />
+                      <input type="hidden" name="frequency" value="Monthly" />
+                      <input type="hidden" name="due_day" value="5" />
+                      <input type="hidden" name="payment_mode" value="UPI" />
+                      <button type="submit" class="btn-budget-action">+ Track Bill</button>
+                    </form>
+                  {% endif %}
+                </td>
               </tr>
             {% else %}
               <tr>
-                <td colspan="5" class="empty-table-state">No recurring bills detected yet. Keep logging expenses across months to auto-detect subscriptions.</td>
+                <td colspan="6" class="empty-table-state">No recurring bills detected yet. Keep logging expenses across months to auto-detect subscriptions.</td>
               </tr>
             {% endfor %}
           </tbody>

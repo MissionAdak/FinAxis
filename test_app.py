@@ -5,11 +5,15 @@ import glob
 import shutil
 import subprocess
 import tempfile
+import io
 import json
 import html as html_lib
-from datetime import datetime
+from datetime import datetime, timedelta
 from app import app, db, init_seed_demo_accounts, compute_budget_spent, CURRENCIES, get_period_keys
-from models import User, Investment, PortfolioHistory, Goal, GoalTransaction, Account, Transaction, BudgetCategory, Notification
+from models import (
+    User, Investment, PortfolioHistory, Goal, GoalTransaction, Account,
+    Transaction, BudgetCategory, Notification, RecurringBill, Loan, FxRateCache
+)
 
 
 def _fmt_curr(amount, currency_code):
@@ -275,7 +279,8 @@ def test_fintech_platform():
             '/dashboard', '/expenses', '/income', '/budgets', '/history',
             '/compare', '/compare?preset=last_two', '/insights', '/accounts',
             '/categories', '/reports', '/settings', '/settings?tab=alerts',
-            '/health', '/notifications', '/investments?tab=planner', '/goals'
+            '/health', '/notifications', '/investments?tab=planner', '/goals',
+            '/import', '/bills', '/loans'
         ]
         node_bin = shutil.which('node')
         for route in all_routes:
@@ -642,7 +647,8 @@ def test_empty_account_safety():
                 '/compare?preset=last_two', '/insights', '/accounts', '/categories',
                 '/reports', '/reports?period=year', '/investments',
                 '/investments?tab=performance', '/goals', '/health',
-                '/notifications', '/settings', '/settings?tab=alerts'
+                '/notifications', '/settings', '/settings?tab=alerts',
+                '/import', '/bills', '/loans'
             ]
             for route in empty_routes:
                 resp = client.get(route)
@@ -694,9 +700,264 @@ def test_empty_account_safety():
                 db.session.commit()
 
 
+def test_milestone4_transfers_csv_bills_loans():
+    with app.app_context():
+        cached_codes = {r.currency_code for r in FxRateCache.query.all()}
+        for code in CURRENCIES:
+            assert code in cached_codes, f'Missing FxRateCache fallback rate for {code}'
+
+    with app.test_client() as client:
+        r = client.get('/login')
+        csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', r.get_data(as_text=True)).group(1)
+        lr = client.post('/login', data={
+            'csrf_token': csrf,
+            'email': 'user@personal.com',
+            'password': 'user123',
+            'role': 'user'
+        }, follow_redirects=True)
+        assert lr.status_code == 200
+        page_csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', lr.get_data(as_text=True)).group(1)
+
+        today_str = datetime.now().strftime('%Y-%m-%d')
+        soon_str = (datetime.now() + timedelta(days=2)).strftime('%Y-%m-%d')
+
+        bank_id = None
+        card_id = None
+        bill_id = None
+        loan1_id = None
+        loan2_id = None
+        try:
+            # --- 1. Account-to-Account Transfers & Income/Expense Exclusion ---
+            with app.app_context():
+                u = User.query.filter_by(email='user@personal.com').first()
+                bank_acc = Account(user_id=u.id, name='__M4_BANK__', account_type='Bank', balance=1000.0)
+                card_acc = Account(user_id=u.id, name='__M4_CARD__', account_type='Credit Card', balance=-300.0)
+                db.session.add_all([bank_acc, card_acc])
+                db.session.commit()
+                bank_id = bank_acc.id
+                card_id = card_acc.id
+                before_inc = round(sum(t.amount for t in u.transactions if t.txn_type == 'income'), 2)
+                before_exp = round(sum(t.amount for t in u.transactions if t.txn_type == 'expense'), 2)
+
+            # Guardrail: reject over-balance transfer from non-credit-card account
+            bad_tr = client.post('/transfer', data={
+                'csrf_token': page_csrf,
+                'from_account_id': str(bank_id),
+                'to_account_id': str(card_id),
+                'amount': '5000',
+                'date': today_str,
+                'notes': 'Should fail'
+            }, follow_redirects=True)
+            assert bad_tr.status_code == 200
+            assert 'Insufficient balance' in bad_tr.get_data(as_text=True)
+
+            # Valid transfer from Bank ($1000 -> $800) to Credit Card (-$300 -> -$100)
+            ok_tr = client.post('/transfer', data={
+                'csrf_token': page_csrf,
+                'from_account_id': str(bank_id),
+                'to_account_id': str(card_id),
+                'amount': '200',
+                'date': today_str,
+                'notes': '__M4_CARD_PAY__'
+            }, follow_redirects=True)
+            assert ok_tr.status_code == 200
+            acc_html = ok_tr.get_data(as_text=True)
+            assert '__M4_CARD_PAY__' in acc_html
+
+            with app.app_context():
+                b_chk = db.session.get(Account, bank_id)
+                c_chk = db.session.get(Account, card_id)
+                assert b_chk.balance == 800.0
+                assert c_chk.balance == -100.0
+                tr_row = Transaction.query.filter_by(txn_type='transfer', notes='__M4_CARD_PAY__').first()
+                assert tr_row is not None
+                tr_id = tr_row.id
+                u = User.query.filter_by(email='user@personal.com').first()
+                after_inc = round(sum(t.amount for t in u.transactions if t.txn_type == 'income'), 2)
+                after_exp = round(sum(t.amount for t in u.transactions if t.txn_type == 'expense'), 2)
+                assert after_inc == before_inc
+                assert after_exp == before_exp
+
+            # Reverse transfer cleanly via delete-transaction
+            rev_tr = client.post(f'/delete-transaction/{tr_id}', data={'csrf_token': page_csrf}, follow_redirects=True)
+            assert rev_tr.status_code == 200
+            with app.app_context():
+                assert db.session.get(Account, bank_id).balance == 1000.0
+                assert db.session.get(Account, card_id).balance == -300.0
+
+            # --- 2. Bulk CSV Statement Import with Auto-Categorization & Duplicate Skipping ---
+            csv_body = (
+                "Date,Description,Debit,Credit,Payment Mode\n"
+                f"{today_str},Swiggy Dinner __M4_CSV__,120.00,,UPI\n"
+                f"{today_str},Consulting Bonus __M4_CSV__,,500.00,Bank Transfer\n"
+            )
+            prev_resp = client.post('/import/preview', data={
+                'csrf_token': page_csrf,
+                'account_id': str(bank_id),
+                'csv_file': (io.BytesIO(csv_body.encode('utf-8')), 'statement.csv')
+            }, content_type='multipart/form-data', follow_redirects=True)
+            assert prev_resp.status_code == 200
+            prev_html = prev_resp.get_data(as_text=True)
+            assert 'Swiggy Dinner __M4_CSV__' in prev_html
+            assert 'Food &amp; Dining' in prev_html
+            rows_m = re.search(r'name="rows_json"\s+value="([^"]+)"', prev_html)
+            assert rows_m is not None
+            rows_json_val = html_lib.unescape(rows_m.group(1))
+
+            commit_resp = client.post('/import/commit', data={
+                'csrf_token': page_csrf,
+                'account_id': str(bank_id),
+                'rows_json': rows_json_val,
+                'selected_rows': ['0', '1']
+            }, follow_redirects=True)
+            assert commit_resp.status_code == 200
+            assert 'Imported 2 transactions' in commit_resp.get_data(as_text=True)
+
+            with app.app_context():
+                # Net delta = +500 - 120 = +380 -> 1380.0
+                assert db.session.get(Account, bank_id).balance == 1380.0
+
+            # Re-previewing the same CSV flags both rows as duplicates
+            dup_resp = client.post('/import/preview', data={
+                'csrf_token': page_csrf,
+                'account_id': str(bank_id),
+                'csv_file': (io.BytesIO(csv_body.encode('utf-8')), 'statement.csv')
+            }, content_type='multipart/form-data', follow_redirects=True)
+            assert dup_resp.status_code == 200
+            assert 'Duplicate Skipped' in dup_resp.get_data(as_text=True)
+
+            # --- 3. Recurring Bills, Due-Soon Notification & Mark Paid ---
+            add_b = client.post('/add-bill', data={
+                'csrf_token': page_csrf,
+                'title': '__M4_FIBER_BILL__',
+                'category': 'Utilities',
+                'amount': '80',
+                'payment_mode': 'UPI',
+                'account_id': str(bank_id),
+                'due_day': '10',
+                'frequency': 'Monthly',
+                'next_due_date': soon_str,
+                'notes': 'Monthly fiber'
+            }, follow_redirects=True)
+            assert add_b.status_code == 200
+            bills_html = add_b.get_data(as_text=True)
+            assert '__M4_FIBER_BILL__' in bills_html
+
+            with app.app_context():
+                u = User.query.filter_by(email='user@personal.com').first()
+                b_obj = RecurringBill.query.filter_by(user_id=u.id, title='__M4_FIBER_BILL__').first()
+                assert b_obj is not None
+                bill_id = b_obj.id
+                old_due = b_obj.next_due_date
+
+            # Check due-within-3-days notification generated on /notifications
+            n_html = client.get('/notifications').get_data(as_text=True)
+            assert '__M4_FIBER_BILL__' in n_html
+
+            pay_b = client.post(f'/bills/{bill_id}/pay', data={'csrf_token': page_csrf}, follow_redirects=True)
+            assert pay_b.status_code == 200
+            with app.app_context():
+                b_after = db.session.get(RecurringBill, bill_id)
+                assert b_after.last_paid_date == today_str
+                assert b_after.next_due_date > old_due
+                assert db.session.get(Account, bank_id).balance == 1300.0
+
+            tog_b = client.post(f'/bills/{bill_id}/toggle', data={'csrf_token': page_csrf}, follow_redirects=True)
+            assert tog_b.status_code == 200
+            with app.app_context():
+                assert db.session.get(RecurringBill, bill_id).is_active is False
+
+            del_b = client.post(f'/delete-bill/{bill_id}', data={'csrf_token': page_csrf}, follow_redirects=True)
+            assert del_b.status_code == 200
+            bill_id = None
+
+            # --- 4. Loans, EMI Split & Snowball vs Avalanche Simulator ---
+            client.post('/add-loan', data={
+                'csrf_token': page_csrf,
+                'loan_name': '__M4_CAR_LOAN__',
+                'loan_type': 'Car',
+                'principal_amount': '10000',
+                'remaining_balance': '10000',
+                'interest_rate': '12',
+                'tenure_months': '24',
+                'emi_amount': '',
+                'start_date': today_str,
+                'due_day': '5',
+                'account_id': str(bank_id),
+                'notes': 'Auto EMI calc'
+            }, follow_redirects=True)
+            client.post('/add-loan', data={
+                'csrf_token': page_csrf,
+                'loan_name': '__M4_EDU_LOAN__',
+                'loan_type': 'Education',
+                'principal_amount': '5000',
+                'remaining_balance': '5000',
+                'interest_rate': '6',
+                'tenure_months': '24',
+                'emi_amount': '',
+                'start_date': today_str,
+                'due_day': '10',
+                'account_id': str(bank_id),
+                'notes': 'Lower rate smaller bal'
+            }, follow_redirects=True)
+
+            loans_html = client.get('/loans').get_data(as_text=True)
+            assert '__M4_CAR_LOAN__' in loans_html
+            assert 'debtPayoffChart' in loans_html
+            assert 'prepayment-calc-card' in loans_html
+
+            with app.app_context():
+                u = User.query.filter_by(email='user@personal.com').first()
+                l1 = Loan.query.filter_by(user_id=u.id, loan_name='__M4_CAR_LOAN__').first()
+                l2 = Loan.query.filter_by(user_id=u.id, loan_name='__M4_EDU_LOAN__').first()
+                assert l1 is not None
+                assert l2 is not None
+                assert l1.emi_amount > 400.0
+                loan1_id = l1.id
+                loan2_id = l2.id
+
+            # Record EMI ($500) + extra prepayment ($100) on 12% $10,000 loan -> $100 interest, $500 principal -> $9,500 left
+            pay_l = client.post(f'/loans/{loan1_id}/pay-emi', data={
+                'csrf_token': page_csrf,
+                'emi_payment': '500',
+                'extra_prepayment': '100',
+                'date': today_str,
+                'account_id': str(bank_id)
+            }, follow_redirects=True)
+            assert pay_l.status_code == 200
+            with app.app_context():
+                l1_after = db.session.get(Loan, loan1_id)
+                assert l1_after.remaining_balance == 9500.0
+                assert db.session.get(Account, bank_id).balance == 700.0
+        finally:
+            with app.app_context():
+                u = User.query.filter_by(email='user@personal.com').first()
+                for title in ('Swiggy Dinner __M4_CSV__', 'Consulting Bonus __M4_CSV__', '__M4_FIBER_BILL__', '__M4_CAR_LOAN__ EMI Payment'):
+                    for t_row in Transaction.query.filter_by(user_id=u.id, title=title).all():
+                        db.session.delete(t_row)
+                for n_row in Notification.query.filter(Notification.user_id == u.id, Notification.title.contains('__M4_FIBER_BILL__')).all():
+                    db.session.delete(n_row)
+                for lid in (loan1_id, loan2_id):
+                    if lid is not None:
+                        ln_obj = db.session.get(Loan, lid)
+                        if ln_obj:
+                            db.session.delete(ln_obj)
+                if bill_id is not None:
+                    b_left = db.session.get(RecurringBill, bill_id)
+                    if b_left:
+                        db.session.delete(b_left)
+                for aid in (bank_id, card_id):
+                    if aid is not None:
+                        a_left = db.session.get(Account, aid)
+                        if a_left:
+                            db.session.delete(a_left)
+                db.session.commit()
+
+
 if __name__ == '__main__':
     test_fintech_platform()
     test_monthly_and_yearly_numeric_parity()
     test_yearly_budget_live_spend_and_zero_dummy()
     test_empty_account_safety()
+    test_milestone4_transfers_csv_bills_loans()
     print("ALL TESTS PASSED")

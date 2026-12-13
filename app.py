@@ -2,7 +2,9 @@ import os
 import re
 import csv
 import io
+import json
 import math
+import calendar
 import secrets
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
@@ -11,7 +13,11 @@ from flask import Flask, render_template, redirect, url_for, request, flash, ses
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
 from sqlalchemy import func, text
-from models import db, User, Transaction, BudgetCategory, Account, Investment, PortfolioHistory, Goal, GoalTransaction, Notification
+from models import (
+    db, User, Transaction, BudgetCategory, Account, Investment,
+    PortfolioHistory, Goal, GoalTransaction, Notification,
+    RecurringBill, Loan, FxRateCache
+)
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'finaxis-secure-production-key-2024')
@@ -28,15 +34,34 @@ failed_login_attempts = {}
 _SCHEMA_MIGRATED = False
 
 
+def _migrate_table_columns(table_name, migrations):
+    cols_rows = db.session.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
+    if not cols_rows:
+        return False
+    col_names = {row[1] for row in cols_rows}
+    for col_name, col_def in migrations:
+        if col_name not in col_names:
+            db.session.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"))
+            db.session.commit()
+    return True
+
+
+def _seed_fx_rate_cache():
+    existing_codes = {r.currency_code for r in FxRateCache.query.all()}
+    added = False
+    for code, rate in FALLBACK_FX_RATES.items():
+        if code not in existing_codes:
+            db.session.add(FxRateCache(currency_code=code, rate_from_usd=float(rate)))
+            added = True
+    if added:
+        db.session.commit()
+
+
 def ensure_schema_migrations():
     global _SCHEMA_MIGRATED
     if _SCHEMA_MIGRATED:
         return
     try:
-        cols_rows = db.session.execute(text("PRAGMA table_info(users)")).fetchall()
-        if not cols_rows:
-            return
-        col_names = {row[1] for row in cols_rows}
         user_migrations = [
             ('cibil_override', 'INTEGER'),
             ('alert_budget_enabled', SQL_BOOL_DEFAULT_1),
@@ -44,10 +69,9 @@ def ensure_schema_migrations():
             ('alert_goal_enabled', SQL_BOOL_DEFAULT_1),
             ('alert_investment_enabled', SQL_BOOL_DEFAULT_1),
         ]
-        for col_name, col_def in user_migrations:
-            if col_name not in col_names:
-                db.session.execute(text(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}"))
-                db.session.commit()
+        if not _migrate_table_columns('users', user_migrations):
+            return
+        _migrate_table_columns('transactions', [('to_account_id', 'INTEGER')])
         for pref_col in ('alert_budget_enabled', 'alert_anomaly_enabled', 'alert_goal_enabled', 'alert_investment_enabled'):
             db.session.execute(text(f"UPDATE users SET {pref_col} = 1 WHERE {pref_col} IS NULL"))
         db.session.execute(
@@ -55,7 +79,9 @@ def ensure_schema_migrations():
             {'new_name': 'FinAxis Enterprise Holdings', 'old_name': 'FinSight Enterprise Holdings'}
         )
         db.session.commit()
-        Notification.__table__.create(db.engine, checkfirst=True)
+        for model_cls in (Notification, RecurringBill, Loan, FxRateCache):
+            model_cls.__table__.create(db.engine, checkfirst=True)
+        _seed_fx_rate_cache()
         _SCHEMA_MIGRATED = True
     except Exception:
         db.session.rollback()
@@ -99,7 +125,33 @@ DEFAULT_INCOME_CATEGORIES = [
 ]
 VALID_ACCOUNT_TYPES = ('Bank', PAY_CREDIT_CARD, 'Wallet', 'Cash')
 VALID_BUDGET_PERIODS = ('Monthly', 'Yearly')
-VALID_TXN_TYPES = ('income', 'expense')
+VALID_TXN_TYPES = ('income', 'expense', 'transfer')
+REGULAR_TXN_TYPES = ('income', 'expense')
+VALID_BILL_FREQUENCIES = ('Monthly', 'Quarterly', 'Yearly')
+VALID_LOAN_TYPES = ('Home', 'Education', 'Car', 'Personal', 'Business', 'Other')
+CAT_ACCOUNT_TRANSFER = 'Account Transfer'
+FALLBACK_FX_RATES = {
+    'USD': 1.0,
+    'EUR': 0.92,
+    'GBP': 0.79,
+    'INR': 84.50,
+    'JPY': 153.0,
+    'AUD': 1.54,
+    'CAD': 1.40,
+    'CHF': 0.88,
+    'CNY': 7.24,
+    'HKD': 7.78,
+    'NZD': 1.69,
+    'SGD': 1.34,
+    'SEK': 10.90,
+    'KRW': 1395.0,
+    'NOK': 11.05,
+    'MXN': 20.30,
+    'BRL': 5.80,
+    'ZAR': 18.10,
+    'AED': 3.67,
+    'SAR': 3.75,
+}
 VALID_ASSET_TYPES = ('Equity', ASSET_MUTUAL_FUND, 'ETF', 'Debt', 'Bond', 'Gold', 'Cash', 'Other')
 VALID_GOAL_TYPES = ('Home', 'Retirement', 'Travel', 'Education', 'Emergency', 'Major Purchase', 'Other')
 PUBLIC_SIGNUP_ROLES = ('user', 'shop_owner')
@@ -1346,7 +1398,7 @@ def dashboard():
         period_label=scope['period_label'],
         current_month_label=keys['current_month_label'],
         current_year_key=keys['current_year_key'],
-        transactions=scoped_all[:8],
+        transactions=[t for t in scoped_all if t.txn_type != 'transfer'][:8],
         income_count=len(income_txns),
         expense_count=len(expense_txns),
         spend_pct=spend_pct,
@@ -1609,8 +1661,8 @@ def _build_history_monthly_rows(selected_year, actual_txns, all_txns, current_mo
     rows = []
     for m_idx in range(1, 13):
         mo_key = f'{selected_year}-{m_idx:02d}'
-        m_actual = [t for t in actual_txns if t.date and t.date.startswith(mo_key)]
-        m_display = [t for t in all_txns if t.date and t.date.startswith(mo_key)]
+        m_actual = [t for t in actual_txns if t.txn_type in REGULAR_TXN_TYPES and t.date and t.date.startswith(mo_key)]
+        m_display = [t for t in all_txns if t.txn_type in REGULAR_TXN_TYPES and t.date and t.date.startswith(mo_key)]
         m_in = round(sum(t.amount for t in m_actual if t.txn_type == 'income'), 2)
         m_out = round(sum(t.amount for t in m_actual if t.txn_type == 'expense'), 2)
         m_save = round(m_in - m_out, 2)
@@ -2265,17 +2317,92 @@ def accounts():
     bank_balance = round(sum(a.balance for a in accounts_list if a.account_type == 'Bank'), 2)
     card_balance = round(sum(a.balance for a in accounts_list if a.account_type == PAY_CREDIT_CARD), 2)
     wallet_balance = round(sum(a.balance for a in accounts_list if a.account_type in ['Wallet', 'Cash']), 2)
+    transfers = Transaction.query.filter_by(
+        user_id=current_user.id, txn_type='transfer'
+    ).order_by(Transaction.date.desc(), Transaction.id.desc()).limit(25).all()
+    account_map = {a.id: a for a in accounts_list}
 
     return render_template(
         'accounts.html',
         active_page='accounts',
         page_title='Accounts & Wallets',
         accounts=accounts_list,
+        account_map=account_map,
+        transfers=transfers,
+        today_str=datetime.now().strftime('%Y-%m-%d'),
         total_balance=total_balance,
         bank_balance=bank_balance,
         card_balance=card_balance,
         wallet_balance=wallet_balance
     )
+
+
+def _validate_transfer_inputs(user_id):
+    from_id = _parse_optional_int(request.form.get('from_account_id', '').strip())
+    to_id = _parse_optional_int(request.form.get('to_account_id', '').strip())
+    amount = parse_finite_float(request.form.get('amount', '').strip())
+    date_val = request.form.get('date', datetime.now().strftime('%Y-%m-%d')).strip()
+    notes = request.form.get('notes', '').strip()
+
+    if not from_id or not to_id:
+        return None, 'Please select both source and destination accounts.'
+    if from_id == to_id:
+        return None, 'Source and destination accounts must be different.'
+    if amount is None or amount <= 0:
+        return None, 'Transfer amount must be a valid number greater than zero.'
+    if not validate_iso_date(date_val):
+        return None, 'Please enter a valid transfer date (YYYY-MM-DD).'
+
+    from_acc = Account.query.filter_by(id=from_id, user_id=user_id).first()
+    to_acc = Account.query.filter_by(id=to_id, user_id=user_id).first()
+    if not from_acc or not to_acc:
+        return None, 'One or both selected accounts could not be found.'
+
+    ok, err_msg = check_sufficient_balance(from_acc, amount)
+    if not ok:
+        return None, err_msg
+
+    return {
+        'from_acc': from_acc,
+        'to_acc': to_acc,
+        'amount': round(amount, 2),
+        'date': date_val,
+        'notes': notes,
+    }, None
+
+
+@app.route('/transfer', methods=['POST'])
+@login_required
+def transfer_funds():
+    parsed, err = _validate_transfer_inputs(current_user.id)
+    if err or not parsed:
+        flash(err or 'Unable to complete transfer.', 'danger')
+        return redirect(url_for('accounts'))
+
+    from_acc = parsed['from_acc']
+    to_acc = parsed['to_acc']
+    amt = parsed['amount']
+
+    from_acc.balance = round(from_acc.balance - amt, 2)
+    to_acc.balance = round(to_acc.balance + amt, 2)
+
+    txn = Transaction(
+        user_id=current_user.id,
+        account_id=from_acc.id,
+        to_account_id=to_acc.id,
+        title=f'Transfer: {from_acc.name} -> {to_acc.name}',
+        category=CAT_ACCOUNT_TRANSFER,
+        amount=amt,
+        txn_type='transfer',
+        payment_mode=PAY_BANK_TRANSFER,
+        date=parsed['date'],
+        status='Completed',
+        notes=parsed['notes'] or f'Moved from {from_acc.name} to {to_acc.name}'
+    )
+    db.session.add(txn)
+    db.session.commit()
+    flash(f'Transferred {format_money(amt)} from {from_acc.name} to {to_acc.name}.', 'success')
+    return redirect(url_for('accounts'))
 
 
 @app.route('/add-account', methods=['POST'])
@@ -2320,6 +2447,9 @@ def delete_account(account_id):
     acc = Account.query.filter_by(id=account_id, user_id=current_user.id).first()
     if acc:
         Transaction.query.filter_by(user_id=current_user.id, account_id=acc.id).update({'account_id': None})
+        Transaction.query.filter_by(user_id=current_user.id, to_account_id=acc.id).update({'to_account_id': None})
+        RecurringBill.query.filter_by(user_id=current_user.id, account_id=acc.id).update({'account_id': None})
+        Loan.query.filter_by(user_id=current_user.id, account_id=acc.id).update({'account_id': None})
         db.session.delete(acc)
         db.session.commit()
         flash(f'Account "{acc.name}" removed.', 'info')
@@ -3584,7 +3714,7 @@ def _build_cibil_history(user, keys, base_score_without_flow, active_score):
         mk = t.date[:7]
         if t.txn_type == 'income':
             monthly_in[mk] = monthly_in.get(mk, 0.0) + t.amount
-        else:
+        elif t.txn_type == 'expense':
             monthly_out[mk] = monthly_out.get(mk, 0.0) + t.amount
 
     labels = []
@@ -4529,6 +4659,26 @@ def _sync_investment_notifications(user, cur_month):
     return changed
 
 
+def _sync_bill_notifications(user):
+    changed = False
+    today = datetime.now().date()
+    soon_cutoff = (today + timedelta(days=3)).strftime('%Y-%m-%d')
+    today_str = today.strftime('%Y-%m-%d')
+    bills_url = url_for('bills')
+    for bill in user.recurring_bills:
+        if not bill.is_active or not bill.next_due_date or bill.next_due_date > soon_cutoff:
+            continue
+        is_overdue = bill.next_due_date < today_str
+        sev = 'danger' if is_overdue else 'warning'
+        prefix = 'Bill Overdue' if is_overdue else 'Bill Due Soon'
+        title = f'{prefix}: {bill.title}'
+        msg = f'{format_money(bill.amount)} ({bill.frequency}) due on {bill.next_due_date}.'
+        dkey = f'bill-due-{bill.id}-{bill.next_due_date}'
+        if _upsert_notification(user.id, dkey, 'budget', sev, title, msg, bills_url):
+            changed = True
+    return changed
+
+
 def _is_alert_enabled(flag_val):
     return True if flag_val is None else bool(flag_val)
 
@@ -4541,6 +4691,7 @@ def _sync_user_notifications(user):
 
     if _is_alert_enabled(user.alert_budget_enabled):
         changed = _sync_budget_notifications(user, cur_month) or changed
+        changed = _sync_bill_notifications(user) or changed
     if _is_alert_enabled(user.alert_anomaly_enabled):
         changed = _sync_anomaly_notifications(user) or changed
     if _is_alert_enabled(user.alert_goal_enabled):
@@ -4557,13 +4708,15 @@ def _sync_user_notifications(user):
 def insights():
     patterns = _analyze_spending_patterns(current_user)
     budget_recs = _generate_budget_recommendations(current_user, patterns)
+    tracked_bill_titles = {b.title.strip().lower() for b in current_user.recurring_bills}
     return render_template(
         'insights.html',
         active_page='insights',
         page_title='Smart Insights',
         patterns=patterns,
         benchmark=budget_recs['benchmark'],
-        recommendations=budget_recs['recommendations']
+        recommendations=budget_recs['recommendations'],
+        tracked_bill_titles=tracked_bill_titles
     )
 
 
@@ -4921,12 +5074,21 @@ def _apply_transaction_side_effects(user_id, account_id, category, txn_type, amo
         _apply_budget_expense(user_id, category)
 
 
+def _adjust_account_balance(user_id, account_id, delta):
+    if not account_id:
+        return
+    acc = Account.query.filter_by(id=account_id, user_id=user_id).first()
+    if acc:
+        acc.balance = round(acc.balance + delta, 2)
+
+
 def _revert_transaction_side_effects(user_id, txn):
-    if txn.account_id:
-        acc = Account.query.filter_by(id=txn.account_id, user_id=user_id).first()
-        if acc:
-            delta = -txn.amount if txn.txn_type == 'income' else txn.amount
-            acc.balance = round(acc.balance + delta, 2)
+    if txn.txn_type == 'transfer':
+        _adjust_account_balance(user_id, txn.account_id, txn.amount)
+        _adjust_account_balance(user_id, txn.to_account_id, -txn.amount)
+        return
+    delta = -txn.amount if txn.txn_type == 'income' else txn.amount
+    _adjust_account_balance(user_id, txn.account_id, delta)
 
 
 def _check_same_account_edit(user_id, account_id, old_delta, new_delta):
@@ -4986,7 +5148,7 @@ def _parse_transaction_form():
     date_val = request.form.get('date', datetime.now().strftime('%Y-%m-%d')).strip()
     notes = request.form.get('notes', '').strip()
 
-    if txn_type not in VALID_TXN_TYPES:
+    if txn_type not in REGULAR_TXN_TYPES:
         return None, 'Transaction type must be expense or income.'
     if amount is None or amount <= 0:
         return None, 'Amount must be a valid number greater than zero.'
@@ -5064,6 +5226,9 @@ def edit_transaction(txn_id):
     if not txn:
         flash('Transaction not found.', 'danger')
         return redirect(request.referrer or url_for('dashboard'))
+    if txn.txn_type == 'transfer':
+        flash('Account transfers cannot be edited as income or expense. Delete and re-create the transfer on Accounts.', 'warning')
+        return redirect(request.referrer or url_for('accounts'))
 
     parsed, err = _parse_transaction_form()
     if err or not parsed:
@@ -5112,6 +5277,24 @@ def edit_transaction(txn_id):
     return redirect(request.referrer or url_for('dashboard'))
 
 
+def _can_reverse_txn_on_delete(user_id, txn):
+    if txn.txn_type == 'income' and txn.account_id:
+        acc = Account.query.filter_by(id=txn.account_id, user_id=user_id).first()
+        if acc and acc.account_type != PAY_CREDIT_CARD and round(acc.balance - txn.amount, 2) < 0.0:
+            return (
+                f'Cannot delete this income because funds from {acc.name} have already been spent '
+                f'(Available: {format_money(acc.balance)}, Income: {format_money(txn.amount)}).'
+            )
+    if txn.txn_type == 'transfer' and txn.to_account_id:
+        to_acc = Account.query.filter_by(id=txn.to_account_id, user_id=user_id).first()
+        if to_acc and to_acc.account_type != PAY_CREDIT_CARD and round(to_acc.balance - txn.amount, 2) < 0.0:
+            return (
+                f'Cannot reverse this transfer because {to_acc.name} no longer has enough balance '
+                f'(Available: {format_money(to_acc.balance)}, Transfer: {format_money(txn.amount)}).'
+            )
+    return None
+
+
 @app.route('/delete-transaction/<int:txn_id>', methods=['POST'])
 @login_required
 def delete_transaction(txn_id):
@@ -5119,15 +5302,10 @@ def delete_transaction(txn_id):
     if not txn:
         return redirect(request.referrer or url_for('dashboard'))
 
-    if txn.txn_type == 'income' and txn.account_id:
-        acc = Account.query.filter_by(id=txn.account_id, user_id=current_user.id).first()
-        if acc and acc.account_type != PAY_CREDIT_CARD and round(acc.balance - txn.amount, 2) < 0.0:
-            flash(
-                f'Cannot delete this income because funds from {acc.name} have already been spent '
-                f'(Available: {format_money(acc.balance)}, Income: {format_money(txn.amount)}).',
-                'danger'
-            )
-            return redirect(request.referrer or url_for('dashboard'))
+    guard_err = _can_reverse_txn_on_delete(current_user.id, txn)
+    if guard_err:
+        flash(guard_err, 'danger')
+        return redirect(request.referrer or url_for('dashboard'))
 
     linked_gts = GoalTransaction.query.filter_by(transaction_id=txn.id).all()
     for gt in linked_gts:
@@ -5397,6 +5575,967 @@ def logout():
     logout_user()
     flash('You have been securely logged out of FinAxis.', 'success')
     return redirect(url_for('login'))
+
+
+# ==========================================================================
+# Milestone 4: Bulk CSV Import, Recurring Bills & Loans/EMI Tracker
+# ==========================================================================
+
+CSV_MAX_BYTES = 2 * 1024 * 1024
+CSV_DATE_FORMATS = (
+    '%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y', '%m/%d/%Y',
+    '%Y/%m/%d', '%d %b %Y', '%d %B %Y', '%b %d, %Y', '%d-%b-%Y'
+)
+CSV_EXPENSE_CATEGORY_RULES = (
+    ('Housing & Rent', ('rent', 'lease', 'landlord', 'apartment', 'mortgage', 'society', 'maintenance')),
+    ('Groceries', ('grocery', 'grocer', 'supermarket', 'mart', 'blinkit', 'zepto', 'instamart', 'bigbasket', 'whole foods', 'trader joe', 'costco', 'walmart', 'dmart')),
+    ('Food & Dining', ('swiggy', 'zomato', 'restaurant', 'cafe', 'coffee', 'starbucks', 'pizza', 'burger', 'dining', 'ubereats', 'doordash', 'bakery', 'food')),
+    ('Utilities', ('electric', 'electricity', 'water', 'gas', 'broadband', 'fiber', 'internet', 'jio', 'airtel', 'verizon', 'comcast', 'mobile', 'recharge', 'utility', 'power', 'phone bill')),
+    ('Transportation', ('uber', 'ola', 'lyft', 'metro', 'fuel', 'petrol', 'diesel', 'shell', 'parking', 'toll', 'rail', 'train', 'flight', 'airline', 'transit', 'auto', 'cab')),
+    ('Healthcare', ('pharmacy', 'hospital', 'clinic', 'doctor', 'apollo', 'medplus', 'cvs', 'walgreens', 'health', 'dental', 'diagnostic', 'medical', 'insurance')),
+    ('Entertainment', ('netflix', 'spotify', 'prime', 'hotstar', 'disney', 'cinema', 'movie', 'theatre', 'steam', 'playstation', 'xbox', 'youtube', 'concert', 'gaming')),
+    ('Shopping', ('amazon', 'flipkart', 'myntra', 'zara', 'ikea', 'apple store', 'target', 'mall', 'store', 'shop', 'clothing', 'apparel', 'electronics')),
+    (CAT_SAVINGS_GOALS, ('sip', 'mutual fund', 'zerodha', 'groww', 'vanguard', 'fidelity', 'ppf', 'nps', 'savings', 'rd ', 'fd ', 'deposit')),
+)
+CSV_INCOME_CATEGORY_RULES = (
+    ('Salary', ('salary', 'payroll', 'wages', 'paycheck', 'stipend')),
+    ('Freelance / Consulting', ('freelance', 'consulting', 'invoice', 'retainer', 'client', 'upwork', 'fiverr')),
+    ('Investments / Dividends', ('dividend', 'interest', 'coupon', 'redemption', 'maturity', 'yield')),
+    ('Business Sales', ('pos', 'settlement', 'stripe', 'razorpay', 'square', 'sales', 'merchant', 'storefront')),
+    ('Gift / Bonus', ('bonus', 'cashback', 'refund', 'reward', 'gift')),
+)
+
+
+def _normalize_import_title(title):
+    return re.sub(r'\s+', ' ', (title or '').strip().lower())
+
+
+def _parse_flexible_date(raw):
+    text_val = (raw or '').strip()
+    if not text_val:
+        return None
+    if re.match(r'^\d{4}-\d{2}-\d{2}', text_val):
+        cand = text_val[:10]
+        return cand if validate_iso_date(cand) else None
+    for fmt in CSV_DATE_FORMATS:
+        try:
+            return datetime.strptime(text_val, fmt).strftime('%Y-%m-%d')
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_csv_amount(raw):
+    text_val = (raw or '').strip()
+    if not text_val:
+        return None
+    neg = False
+    if text_val.startswith('(') and text_val.endswith(')'):
+        neg = True
+        text_val = text_val[1:-1].strip()
+    cleaned = re.sub(r'[^\d.\-+]', '', text_val)
+    if not cleaned:
+        return None
+    val = parse_finite_float(cleaned)
+    if val is None:
+        return None
+    return -abs(val) if neg else val
+
+
+def _find_csv_col(norm_headers, aliases):
+    for alias in aliases:
+        for orig, norm in norm_headers:
+            if norm == alias:
+                return orig
+    for alias in aliases:
+        for orig, norm in norm_headers:
+            if alias in norm:
+                return orig
+    return None
+
+
+def _detect_csv_columns(fieldnames):
+    norm_headers = [(h, re.sub(r'[^a-z0-9]+', ' ', (h or '').strip().lower()).strip()) for h in (fieldnames or [])]
+    return {
+        'date': _find_csv_col(norm_headers, ('date', 'txn date', 'transaction date', 'value date', 'posting date')),
+        'title': _find_csv_col(norm_headers, ('description', 'title', 'narration', 'particulars', 'merchant', 'details', 'memo', 'remarks')),
+        'amount': _find_csv_col(norm_headers, ('amount', 'amt', 'value', 'transaction amount', 'inr', 'usd')),
+        'debit': _find_csv_col(norm_headers, ('debit', 'withdrawal', 'dr', 'outflow', 'paid', 'debit amount')),
+        'credit': _find_csv_col(norm_headers, ('credit', 'deposit', 'cr', 'inflow', 'received', 'credit amount')),
+        'type': _find_csv_col(norm_headers, ('type', 'txn type', 'dr cr', 'cr dr', 'direction')),
+        'category': _find_csv_col(norm_headers, ('category', 'tag', 'group')),
+        'mode': _find_csv_col(norm_headers, ('payment mode', 'payment_mode', 'mode', 'method', 'channel')),
+    }
+
+
+def _match_user_category(low_title, user_categories):
+    for cat in user_categories:
+        tokens = [w for w in re.split(r'[^a-z0-9]+', cat.lower()) if len(w) >= 4]
+        if any(tok in low_title for tok in tokens):
+            return cat
+    return None
+
+
+def _auto_categorize_row(title, txn_type, user_categories):
+    low = (title or '').strip().lower()
+    if txn_type == 'income':
+        for cat, keywords in CSV_INCOME_CATEGORY_RULES:
+            if any(k in low for k in keywords):
+                return cat
+        return 'Other'
+
+    matched_user = _match_user_category(low, user_categories)
+    if matched_user:
+        return matched_user
+    for cat, keywords in CSV_EXPENSE_CATEGORY_RULES:
+        if any(k in low for k in keywords):
+            return cat
+    if any(k in low for k in NEEDS_KEYWORDS):
+        return 'Utilities'
+    return 'Other'
+
+
+def _infer_csv_amount_and_type(row, col_map):
+    debit_val = _parse_csv_amount(row.get(col_map['debit'], '')) if col_map['debit'] else None
+    credit_val = _parse_csv_amount(row.get(col_map['credit'], '')) if col_map['credit'] else None
+    if credit_val and abs(credit_val) > 0:
+        return round(abs(credit_val), 2), 'income'
+    if debit_val and abs(debit_val) > 0:
+        return round(abs(debit_val), 2), 'expense'
+
+    raw_amt = _parse_csv_amount(row.get(col_map['amount'], '')) if col_map['amount'] else None
+    if raw_amt is None or raw_amt == 0:
+        return None, None
+
+    raw_type = (row.get(col_map['type'], '') if col_map['type'] else '').strip().lower()
+    if raw_type in ('income', 'credit', 'cr', 'deposit', 'inflow'):
+        return round(abs(raw_amt), 2), 'income'
+    if raw_type in ('expense', 'debit', 'dr', 'withdrawal', 'outflow'):
+        return round(abs(raw_amt), 2), 'expense'
+    return round(abs(raw_amt), 2), ('expense' if raw_amt < 0 else 'income')
+
+
+def _parse_single_csv_row(raw_row, col_map, existing_keys, user_categories, next_idx):
+    iso_date = _parse_flexible_date(raw_row.get(col_map['date'], ''))
+    amt, txn_type = _infer_csv_amount_and_type(raw_row, col_map)
+    title = (raw_row.get(col_map['title'], '') if col_map['title'] else '').strip() or 'Imported Bank Entry'
+    if not iso_date or amt is None or amt <= 0 or txn_type not in REGULAR_TXN_TYPES:
+        return None
+
+    raw_cat = (raw_row.get(col_map['category'], '') if col_map['category'] else '').strip()
+    category = raw_cat if raw_cat else _auto_categorize_row(title, txn_type, user_categories)
+    raw_mode = (raw_row.get(col_map['mode'], '') if col_map['mode'] else '').strip()
+    payment_mode = raw_mode[:50] if raw_mode else PAY_BANK_TRANSFER
+    dup_key = (iso_date, amt, _normalize_import_title(title))
+    return {
+        'row_idx': next_idx,
+        'date': iso_date,
+        'title': title[:150],
+        'category': category[:80],
+        'amount': amt,
+        'txn_type': txn_type,
+        'payment_mode': payment_mode,
+        'is_duplicate': dup_key in existing_keys,
+        'auto_categorized': not bool(raw_cat),
+    }
+
+
+def _parse_csv_statement_text(text_content, user):
+    reader = csv.DictReader(io.StringIO(text_content.lstrip('\ufeff')))
+    if not reader.fieldnames:
+        return None, 'The uploaded CSV file is empty or missing column headers.'
+
+    col_map = _detect_csv_columns(reader.fieldnames)
+    if not col_map['date'] or not (col_map['amount'] or col_map['debit'] or col_map['credit']):
+        return None, 'Could not find Date and Amount (or Debit/Credit) columns in the CSV header.'
+
+    existing_keys = {
+        (t.date, round(float(t.amount or 0.0), 2), _normalize_import_title(t.title))
+        for t in Transaction.query.filter_by(user_id=user.id).all()
+    }
+    user_categories = _build_expense_category_options(user)
+
+    rows = []
+    skipped_invalid = 0
+    for idx, raw_row in enumerate(reader):
+        if idx >= 500:
+            break
+        parsed_row = _parse_single_csv_row(raw_row, col_map, existing_keys, user_categories, len(rows))
+        if parsed_row is None:
+            skipped_invalid += 1
+        else:
+            rows.append(parsed_row)
+
+    if not rows:
+        return None, 'No valid transaction rows could be parsed from this CSV file.'
+
+    dup_count = sum(1 for r in rows if r['is_duplicate'])
+    return {
+        'rows': rows,
+        'total_parsed': len(rows),
+        'ready_count': len(rows) - dup_count,
+        'duplicate_count': dup_count,
+        'skipped_invalid': skipped_invalid,
+        'detected_columns': {k: v for k, v in col_map.items() if v},
+    }, None
+
+
+def _validate_commit_rows(raw_rows, selected_indices):
+    selected_set = set(selected_indices)
+    valid_rows = []
+    for item in raw_rows:
+        if str(item.get('row_idx', '')) not in selected_set:
+            continue
+        iso_date = (item.get('date') or '').strip()
+        title = (item.get('title') or '').strip()[:150]
+        category = (item.get('category') or '').strip()[:80]
+        txn_type = (item.get('txn_type') or '').strip().lower()
+        amt = parse_finite_float(item.get('amount'))
+        mode = (item.get('payment_mode') or PAY_BANK_TRANSFER).strip()[:50] or PAY_BANK_TRANSFER
+        if not validate_iso_date(iso_date) or not title or not category:
+            continue
+        if txn_type not in REGULAR_TXN_TYPES or amt is None or amt <= 0:
+            continue
+        valid_rows.append({
+            'date': iso_date,
+            'title': title,
+            'category': category,
+            'txn_type': txn_type,
+            'amount': round(amt, 2),
+            'payment_mode': mode,
+        })
+    return valid_rows
+
+
+@app.route('/import')
+@login_required
+def import_csv_page():
+    accounts_list = Account.query.filter_by(user_id=current_user.id).all()
+    return render_template(
+        'import_csv.html',
+        active_page='import',
+        page_title='Import Bank / UPI CSV',
+        accounts=accounts_list,
+        preview=None,
+        selected_account_id=None
+    )
+
+
+@app.route('/import/preview', methods=['POST'])
+@login_required
+def import_csv_preview():
+    accounts_list = Account.query.filter_by(user_id=current_user.id).all()
+    selected_account_id = _parse_optional_int(request.form.get('account_id', '').strip())
+    uploaded = request.files.get('csv_file')
+
+    if not uploaded or not uploaded.filename:
+        flash('Please choose a CSV statement file to preview.', 'danger')
+        return redirect(url_for('import_csv_page'))
+
+    raw_bytes = uploaded.read(CSV_MAX_BYTES + 1)
+    if len(raw_bytes) > CSV_MAX_BYTES:
+        flash('CSV file exceeds the 2 MB limit. Please upload a smaller statement.', 'danger')
+        return redirect(url_for('import_csv_page'))
+
+    try:
+        text_content = raw_bytes.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        text_content = raw_bytes.decode('latin-1', errors='replace')
+
+    preview, err = _parse_csv_statement_text(text_content, current_user)
+    if err or not preview:
+        flash(err or 'Unable to read the CSV statement.', 'danger')
+        return redirect(url_for('import_csv_page'))
+
+    return render_template(
+        'import_csv.html',
+        active_page='import',
+        page_title='Import Bank / UPI CSV',
+        accounts=accounts_list,
+        preview=preview,
+        selected_account_id=selected_account_id,
+        rows_json=json.dumps(preview['rows'])
+    )
+
+
+def _persist_imported_rows(user_id, account_id, linked_acc, valid_rows, net_delta):
+    affected_expense_cats = set()
+    income_count = 0
+    expense_count = 0
+    for r in valid_rows:
+        db.session.add(Transaction(
+            user_id=user_id,
+            account_id=account_id,
+            title=r['title'],
+            category=r['category'],
+            amount=r['amount'],
+            txn_type=r['txn_type'],
+            payment_mode=r['payment_mode'],
+            date=r['date'],
+            status='Completed',
+            notes='Imported via CSV Statement'
+        ))
+        if r['txn_type'] == 'income':
+            income_count += 1
+        else:
+            expense_count += 1
+            affected_expense_cats.add(r['category'])
+
+    if linked_acc:
+        linked_acc.balance = round(linked_acc.balance + net_delta, 2)
+
+    db.session.flush()
+    for cat in affected_expense_cats:
+        sync_budget_spent_cache(user_id, cat)
+    db.session.commit()
+    for cat in affected_expense_cats:
+        _flash_budget_threshold_alerts(user_id, cat)
+    return income_count, expense_count
+
+
+@app.route('/import/commit', methods=['POST'])
+@login_required
+def import_csv_commit():
+    raw_json = request.form.get('rows_json', '[]')
+    selected_indices = request.form.getlist('selected_rows')
+    account_id = _parse_optional_int(request.form.get('account_id', '').strip())
+
+    try:
+        raw_rows = json.loads(raw_json)
+        raw_rows = raw_rows if isinstance(raw_rows, list) else []
+    except ValueError:
+        raw_rows = []
+
+    valid_rows = _validate_commit_rows(raw_rows, selected_indices)
+    if not valid_rows:
+        flash('No valid transactions were selected for import.', 'warning')
+        return redirect(url_for('import_csv_page'))
+
+    linked_acc = Account.query.filter_by(id=account_id, user_id=current_user.id).first() if account_id else None
+    account_id = linked_acc.id if linked_acc else None
+
+    net_delta = round(sum(r['amount'] if r['txn_type'] == 'income' else -r['amount'] for r in valid_rows), 2)
+    if linked_acc and net_delta < 0:
+        ok, err_msg = check_sufficient_balance(linked_acc, abs(net_delta))
+        if not ok:
+            flash(err_msg, 'danger')
+            return redirect(url_for('import_csv_page'))
+
+    income_count, expense_count = _persist_imported_rows(
+        current_user.id, account_id, linked_acc, valid_rows, net_delta
+    )
+    flash(f'Imported {len(valid_rows)} transactions ({income_count} income, {expense_count} expenses) successfully!', 'success')
+    return redirect(url_for('dashboard'))
+
+
+def _add_months_to_date(base_date, months_to_add, target_day):
+    total_months = (base_date.year * 12 + (base_date.month - 1)) + months_to_add
+    year = total_months // 12
+    month = (total_months % 12) + 1
+    max_day = calendar.monthrange(year, month)[1]
+    day = max(1, min(int(target_day), max_day))
+    return datetime(year, month, day).date()
+
+
+def _compute_initial_due_date(due_day, provided_date=''):
+    if provided_date and validate_iso_date(provided_date):
+        return provided_date
+    today = datetime.now().date()
+    day = max(1, min(int(due_day), 28))
+    candidate = datetime(today.year, today.month, day).date()
+    if candidate < today:
+        candidate = _add_months_to_date(today, 1, day)
+    return candidate.strftime('%Y-%m-%d')
+
+
+def _advance_due_date(current_due_str, due_day, frequency):
+    months_step = {'Monthly': 1, 'Quarterly': 3, 'Yearly': 12}.get(frequency, 1)
+    try:
+        base_dt = datetime.strptime(current_due_str, '%Y-%m-%d').date()
+    except ValueError:
+        base_dt = datetime.now().date()
+    next_dt = _add_months_to_date(base_dt, months_step, due_day)
+    return next_dt.strftime('%Y-%m-%d')
+
+
+def _build_bills_calendar(bills_list, today_dt):
+    year, month = today_dt.year, today_dt.month
+    first_weekday, days_in_month = calendar.monthrange(year, month)
+    cur_ym = f'{year:04d}-{month:02d}'
+
+    bills_by_day = {}
+    for b in bills_list:
+        if not b.is_active:
+            continue
+        if b.next_due_date and b.next_due_date.startswith(cur_ym):
+            day_num = int(b.next_due_date[8:10])
+        elif b.frequency == 'Monthly':
+            day_num = max(1, min(b.due_day, days_in_month))
+        else:
+            continue
+        bills_by_day.setdefault(day_num, []).append(b)
+
+    cells = [{'day': None, 'is_today': False, 'bills': []} for _ in range(first_weekday)]
+    for day_num in range(1, days_in_month + 1):
+        cells.append({
+            'day': day_num,
+            'is_today': day_num == today_dt.day,
+            'bills': bills_by_day.get(day_num, [])
+        })
+    return cells
+
+
+def _parse_bill_form_inputs(user_id):
+    title = request.form.get('title', '').strip()
+    category = request.form.get('category', '').strip() or 'Utilities'
+    amount = parse_finite_float(request.form.get('amount', '').strip())
+    payment_mode = request.form.get('payment_mode', 'UPI').strip() or 'UPI'
+    account_id = _parse_optional_int(request.form.get('account_id', '').strip())
+    frequency = request.form.get('frequency', 'Monthly').strip() or 'Monthly'
+    next_due_raw = request.form.get('next_due_date', '').strip()
+    notes = request.form.get('notes', '').strip()
+
+    try:
+        due_day = int(request.form.get('due_day', '1').strip() or '1')
+    except ValueError:
+        return None, 'Due day must be a whole number between 1 and 28.'
+
+    if not title:
+        return None, 'Bill title is required.'
+    if amount is None or amount <= 0:
+        return None, 'Bill amount must be a valid positive number.'
+    if not (1 <= due_day <= 28):
+        return None, 'Due day must be between 1 and 28.'
+    if frequency not in VALID_BILL_FREQUENCIES:
+        return None, 'Frequency must be Monthly, Quarterly, or Yearly.'
+    if account_id:
+        acc = Account.query.filter_by(id=account_id, user_id=user_id).first()
+        if not acc:
+            account_id = None
+
+    return {
+        'title': title[:150],
+        'category': category[:80],
+        'amount': round(amount, 2),
+        'payment_mode': payment_mode[:50],
+        'account_id': account_id,
+        'due_day': due_day,
+        'frequency': frequency,
+        'next_due_date': _compute_initial_due_date(due_day, next_due_raw),
+        'notes': notes[:250],
+    }, None
+
+
+@app.route('/bills')
+@login_required
+def bills():
+    today_dt = datetime.now().date()
+    today_str = today_dt.strftime('%Y-%m-%d')
+    soon_7_str = (today_dt + timedelta(days=7)).strftime('%Y-%m-%d')
+    cur_month_key = today_dt.strftime('%Y-%m')
+
+    bills_list = RecurringBill.query.filter_by(user_id=current_user.id).order_by(
+        RecurringBill.is_active.desc(), RecurringBill.next_due_date.asc(), RecurringBill.id.desc()
+    ).all()
+    accounts_list = Account.query.filter_by(user_id=current_user.id).all()
+
+    active_bills = [b for b in bills_list if b.is_active]
+    monthly_fixed_total = round(sum(b.monthly_equivalent for b in active_bills), 2)
+    annual_fixed_total = round(sum(b.annual_equivalent for b in active_bills), 2)
+
+    due_soon_bills = [b for b in active_bills if b.next_due_date and b.next_due_date <= soon_7_str]
+    due_soon_total = round(sum(b.amount for b in due_soon_bills), 2)
+
+    paid_this_month_bills = [
+        b for b in bills_list
+        if b.last_paid_date and b.last_paid_date.startswith(cur_month_key)
+    ]
+    paid_this_month_total = round(sum(b.amount for b in paid_this_month_bills), 2)
+
+    calendar_cells = _build_bills_calendar(bills_list, today_dt)
+    return render_template(
+        'bills.html',
+        active_page='bills',
+        page_title='Recurring Bills',
+        bills=bills_list,
+        accounts=accounts_list,
+        today_str=today_str,
+        soon_7_str=soon_7_str,
+        cur_month_label=today_dt.strftime('%B %Y'),
+        monthly_fixed_total=monthly_fixed_total,
+        annual_fixed_total=annual_fixed_total,
+        due_soon_count=len(due_soon_bills),
+        due_soon_total=due_soon_total,
+        paid_this_month_count=len(paid_this_month_bills),
+        paid_this_month_total=paid_this_month_total,
+        upcoming_bills=active_bills[:8],
+        calendar_cells=calendar_cells
+    )
+
+
+@app.route('/add-bill', methods=['POST'])
+@login_required
+def add_bill():
+    parsed, err = _parse_bill_form_inputs(current_user.id)
+    if err or not parsed:
+        flash(err or 'Unable to add recurring bill.', 'danger')
+        return redirect(request.referrer or url_for('bills'))
+
+    new_bill = RecurringBill(
+        user_id=current_user.id,
+        title=parsed['title'],
+        category=parsed['category'],
+        amount=parsed['amount'],
+        payment_mode=parsed['payment_mode'],
+        account_id=parsed['account_id'],
+        due_day=parsed['due_day'],
+        frequency=parsed['frequency'],
+        next_due_date=parsed['next_due_date'],
+        is_active=True,
+        notes=parsed['notes']
+    )
+    db.session.add(new_bill)
+    db.session.commit()
+    flash(f'Recurring bill "{new_bill.title}" ({new_bill.frequency}) added — next due {new_bill.next_due_date}.', 'success')
+    return redirect(url_for('bills'))
+
+
+@app.route('/bills/<int:bill_id>/pay', methods=['POST'])
+@login_required
+def pay_recurring_bill(bill_id):
+    bill = RecurringBill.query.filter_by(id=bill_id, user_id=current_user.id).first()
+    if not bill:
+        flash('Recurring bill not found.', 'danger')
+        return redirect(url_for('bills'))
+
+    linked_acc = None
+    if bill.account_id:
+        linked_acc = Account.query.filter_by(id=bill.account_id, user_id=current_user.id).first()
+        if linked_acc:
+            ok, err_msg = check_sufficient_balance(linked_acc, bill.amount)
+            if not ok:
+                flash(err_msg, 'danger')
+                return redirect(url_for('bills'))
+
+    today_str = datetime.now().strftime('%Y-%m-%d')
+    txn = Transaction(
+        user_id=current_user.id,
+        account_id=linked_acc.id if linked_acc else None,
+        title=bill.title,
+        category=bill.category,
+        amount=round(bill.amount, 2),
+        txn_type='expense',
+        payment_mode=bill.payment_mode or 'UPI',
+        date=today_str,
+        status='Completed',
+        notes=f'Scheduled {bill.frequency} bill payment'
+    )
+    db.session.add(txn)
+    _apply_transaction_side_effects(
+        current_user.id,
+        linked_acc.id if linked_acc else None,
+        bill.category,
+        'expense',
+        round(bill.amount, 2)
+    )
+
+    bill.last_paid_date = today_str
+    bill.next_due_date = _advance_due_date(bill.next_due_date, bill.due_day, bill.frequency)
+    db.session.commit()
+    _flash_budget_threshold_alerts(current_user.id, bill.category)
+    flash(f'Marked "{bill.title}" as paid ({format_money(bill.amount)}). Next due date: {bill.next_due_date}.', 'success')
+    return redirect(url_for('bills'))
+
+
+@app.route('/bills/<int:bill_id>/toggle', methods=['POST'])
+@login_required
+def toggle_recurring_bill(bill_id):
+    bill = RecurringBill.query.filter_by(id=bill_id, user_id=current_user.id).first()
+    if not bill:
+        flash('Recurring bill not found.', 'danger')
+        return redirect(url_for('bills'))
+
+    bill.is_active = not bool(bill.is_active)
+    db.session.commit()
+    state_label = 'resumed' if bill.is_active else 'paused'
+    flash(f'Bill "{bill.title}" {state_label}.', 'info')
+    return redirect(url_for('bills'))
+
+
+@app.route('/delete-bill/<int:bill_id>', methods=['POST'])
+@login_required
+def delete_recurring_bill(bill_id):
+    bill = RecurringBill.query.filter_by(id=bill_id, user_id=current_user.id).first()
+    if bill:
+        title = bill.title
+        db.session.delete(bill)
+        db.session.commit()
+        flash(f'Recurring bill "{title}" removed.', 'info')
+    return redirect(url_for('bills'))
+
+
+def _effective_loan_emi(loan):
+    if loan.emi_amount and loan.emi_amount > 0:
+        return round(float(loan.emi_amount), 2)
+    return loan.calculated_emi
+
+
+def _sort_debt_items(items, strategy):
+    if strategy == 'snowball':
+        return sorted(items, key=lambda x: (x['balance'], -x['rate']))
+    if strategy == 'avalanche':
+        return sorted(items, key=lambda x: (-x['rate'], x['balance']))
+    return items
+
+
+def _allocate_extra_debt_pool(items, strategy, freed_pool):
+    if strategy == 'baseline' or freed_pool <= 0.01:
+        return
+    for it in _sort_debt_items(items, strategy):
+        if it['balance'] <= 0.01 or freed_pool <= 0.01:
+            continue
+        extra_applied = min(it['balance'], freed_pool)
+        it['balance'] = max(0.0, it['balance'] - extra_applied)
+        freed_pool -= extra_applied
+
+
+def _apply_one_debt_month(items, strategy, extra_monthly):
+    month_interest = 0.0
+    freed_pool = max(0.0, float(extra_monthly or 0.0))
+    rollover = (strategy != 'baseline')
+
+    for it in items:
+        if it['balance'] <= 0.01:
+            if rollover:
+                freed_pool += it['emi']
+            continue
+        interest = it['balance'] * (it['rate'] / 1200.0)
+        month_interest += interest
+        due_total = it['balance'] + interest
+        pay = min(due_total, it['emi'])
+        it['balance'] = max(0.0, it['balance'] - max(0.0, pay - interest))
+        if rollover and it['emi'] > due_total:
+            freed_pool += (it['emi'] - due_total)
+
+    _allocate_extra_debt_pool(items, strategy, freed_pool)
+    return month_interest
+
+
+def _simulate_debt_strategy(active_loans, strategy='baseline', extra_monthly=0.0):
+    if not active_loans:
+        return {'months': 0, 'total_interest': 0.0, 'series': []}
+
+    items = [
+        {
+            'balance': max(0.0, float(ln.remaining_balance or 0.0)),
+            'rate': max(0.0, float(ln.interest_rate or 0.0)),
+            'emi': max(1.0, _effective_loan_emi(ln)),
+        }
+        for ln in active_loans
+        if (ln.remaining_balance or 0.0) > 0.01
+    ]
+    if not items:
+        return {'months': 0, 'total_interest': 0.0, 'series': []}
+
+    series = [round(sum(x['balance'] for x in items), 2)]
+    total_interest = 0.0
+    months = 0
+    max_months = 360
+
+    while months < max_months and any(x['balance'] > 0.01 for x in items):
+        total_interest += _apply_one_debt_month(items, strategy, extra_monthly)
+        months += 1
+        series.append(round(sum(x['balance'] for x in items), 2))
+
+    return {
+        'months': months,
+        'total_interest': round(total_interest, 2),
+        'series': series,
+    }
+
+
+def _build_debt_payoff_comparison(active_loans, extra_monthly):
+    if not active_loans:
+        return {
+            'has_data': False,
+            'extra_monthly': 0.0,
+            'baseline': {'months': 0, 'total_interest': 0.0},
+            'snowball': {'months': 0, 'total_interest': 0.0, 'months_saved': 0, 'interest_saved': 0.0},
+            'avalanche': {'months': 0, 'total_interest': 0.0, 'months_saved': 0, 'interest_saved': 0.0},
+            'chart_labels': [],
+            'snowball_series': [],
+            'avalanche_series': [],
+            'baseline_series': [],
+        }
+
+    base = _simulate_debt_strategy(active_loans, 'baseline', 0.0)
+    snow = _simulate_debt_strategy(active_loans, 'snowball', extra_monthly)
+    aval = _simulate_debt_strategy(active_loans, 'avalanche', extra_monthly)
+
+    max_len = max(len(base['series']), len(snow['series']), len(aval['series']))
+    step = max(1, (max_len - 1) // 24)
+    sample_idx = list(range(0, max_len, step))
+    if sample_idx[-1] != max_len - 1:
+        sample_idx.append(max_len - 1)
+
+    def _pick(ser, idx):
+        return ser[idx] if idx < len(ser) else 0.0
+
+    return {
+        'has_data': True,
+        'extra_monthly': round(extra_monthly, 2),
+        'baseline': {'months': base['months'], 'total_interest': base['total_interest']},
+        'snowball': {
+            'months': snow['months'],
+            'total_interest': snow['total_interest'],
+            'months_saved': max(0, base['months'] - snow['months']),
+            'interest_saved': round(max(0.0, base['total_interest'] - snow['total_interest']), 2),
+        },
+        'avalanche': {
+            'months': aval['months'],
+            'total_interest': aval['total_interest'],
+            'months_saved': max(0, base['months'] - aval['months']),
+            'interest_saved': round(max(0.0, base['total_interest'] - aval['total_interest']), 2),
+        },
+        'chart_labels': [f'Mo {i}' for i in sample_idx],
+        'baseline_series': [_pick(base['series'], i) for i in sample_idx],
+        'snowball_series': [_pick(snow['series'], i) for i in sample_idx],
+        'avalanche_series': [_pick(aval['series'], i) for i in sample_idx],
+    }
+
+
+def _validate_loan_numbers(principal, remaining, rate, emi_val, tenure, due_day):
+    if principal is None or principal <= 0:
+        return 'Principal amount must be greater than zero.'
+    if remaining is None or remaining < 0:
+        return 'Remaining balance must be zero or positive.'
+    if rate is None or not (0.0 <= rate <= 100.0):
+        return 'Interest rate must be between 0% and 100%.'
+    if not (1 <= tenure <= 480) or not (1 <= due_day <= 28):
+        return 'Tenure must be 1–480 months and due day 1–28.'
+    if emi_val is None or emi_val < 0:
+        return 'EMI amount must be zero or positive.'
+    return None
+
+
+def _parse_loan_form_inputs(user_id):
+    loan_name = request.form.get('loan_name', '').strip()
+    loan_type = request.form.get('loan_type', 'Personal').strip() or 'Personal'
+    principal = parse_finite_float(request.form.get('principal_amount', '').strip())
+    rem_raw = request.form.get('remaining_balance', '').strip()
+    remaining = parse_finite_float(rem_raw) if rem_raw else principal
+    rate = parse_finite_float(request.form.get('interest_rate', '0').strip(), default=0.0)
+    emi_raw = request.form.get('emi_amount', '').strip()
+    emi_val = parse_finite_float(emi_raw, default=0.0) if emi_raw else 0.0
+    start_date = request.form.get('start_date', datetime.now().strftime('%Y-%m-%d')).strip()
+    account_id = _parse_optional_int(request.form.get('account_id', '').strip())
+    notes = request.form.get('notes', '').strip()
+
+    try:
+        tenure = int(request.form.get('tenure_months', '12').strip() or '12')
+        due_day = int(request.form.get('due_day', '5').strip() or '5')
+    except ValueError:
+        return None, 'Tenure and EMI due day must be whole numbers.'
+
+    if not loan_name:
+        return None, 'Loan name is required.'
+    if loan_type not in VALID_LOAN_TYPES:
+        return None, 'Please choose a valid loan type.'
+    num_err = _validate_loan_numbers(principal, remaining, rate, emi_val, tenure, due_day)
+    if num_err:
+        return None, num_err
+    if not validate_iso_date(start_date):
+        return None, 'Please enter a valid start date (YYYY-MM-DD).'
+
+    if account_id and not Account.query.filter_by(id=account_id, user_id=user_id).first():
+        account_id = None
+
+    return {
+        'loan_name': loan_name[:150],
+        'loan_type': loan_type,
+        'principal_amount': round(principal, 2),
+        'remaining_balance': round(min(remaining, principal), 2),
+        'interest_rate': round(rate, 2),
+        'tenure_months': tenure,
+        'emi_amount': round(emi_val, 2),
+        'start_date': start_date,
+        'due_day': due_day,
+        'account_id': account_id,
+        'notes': notes[:250],
+    }, None
+
+
+@app.route('/loans')
+@login_required
+def loans():
+    loans_list = Loan.query.filter_by(user_id=current_user.id).order_by(
+        Loan.remaining_balance.desc(), Loan.id.desc()
+    ).all()
+    accounts_list = Account.query.filter_by(user_id=current_user.id).all()
+    active_loans = [ln for ln in loans_list if (ln.remaining_balance or 0.0) > 0.01]
+
+    total_outstanding = round(sum(ln.remaining_balance for ln in active_loans), 2)
+    total_monthly_emi = round(sum(_effective_loan_emi(ln) for ln in active_loans), 2)
+    weighted_rate = (
+        round(sum(ln.remaining_balance * ln.interest_rate for ln in active_loans) / total_outstanding, 2)
+        if total_outstanding > 0 else 0.0
+    )
+
+    extra_param = parse_finite_float(request.args.get('extra', '').strip())
+    if extra_param is not None and extra_param >= 0:
+        sim_extra = round(extra_param, 2)
+    else:
+        sim_extra = round(max(total_monthly_emi * 0.15, 100.0), 2) if total_monthly_emi > 0 else 0.0
+
+    payoff_sim = _build_debt_payoff_comparison(active_loans, sim_extra)
+    base_months = payoff_sim['baseline']['months']
+    if active_loans and base_months > 0:
+        debt_free_dt = _add_months_to_date(datetime.now().date(), base_months, 1)
+        debt_free_label = debt_free_dt.strftime(FMT_MONTH_LABEL)
+    elif loans_list:
+        debt_free_label = 'Debt Free!'
+    else:
+        debt_free_label = 'No Active Loans'
+
+    js_loans_payload = [
+        {
+            'name': ln.loan_name,
+            'balance': round(float(ln.remaining_balance or 0.0), 2),
+            'rate': round(float(ln.interest_rate or 0.0), 2),
+            'emi': _effective_loan_emi(ln),
+        }
+        for ln in active_loans
+    ]
+
+    return render_template(
+        'loans.html',
+        active_page='loans',
+        page_title='Loans & EMI Tracker',
+        loans=loans_list,
+        active_loans_count=len(active_loans),
+        accounts=accounts_list,
+        today_str=datetime.now().strftime('%Y-%m-%d'),
+        total_outstanding=total_outstanding,
+        total_monthly_emi=total_monthly_emi,
+        weighted_rate=weighted_rate,
+        debt_free_label=debt_free_label,
+        base_months=base_months,
+        payoff_sim=payoff_sim,
+        js_loans_payload=js_loans_payload,
+        loan_types=VALID_LOAN_TYPES
+    )
+
+
+@app.route('/add-loan', methods=['POST'])
+@login_required
+def add_loan():
+    parsed, err = _parse_loan_form_inputs(current_user.id)
+    if err or not parsed:
+        flash(err or 'Unable to add loan.', 'danger')
+        return redirect(url_for('loans'))
+
+    loan = Loan(
+        user_id=current_user.id,
+        loan_name=parsed['loan_name'],
+        loan_type=parsed['loan_type'],
+        principal_amount=parsed['principal_amount'],
+        remaining_balance=parsed['remaining_balance'],
+        interest_rate=parsed['interest_rate'],
+        tenure_months=parsed['tenure_months'],
+        emi_amount=parsed['emi_amount'],
+        start_date=parsed['start_date'],
+        due_day=parsed['due_day'],
+        account_id=parsed['account_id'],
+        notes=parsed['notes']
+    )
+    if loan.emi_amount <= 0:
+        loan.emi_amount = loan.calculated_emi
+    db.session.add(loan)
+    db.session.commit()
+    flash(f'Loan "{loan.loan_name}" added (Monthly EMI: {format_money(loan.emi_amount)}).', 'success')
+    return redirect(url_for('loans'))
+
+
+@app.route('/loans/<int:loan_id>/pay-emi', methods=['POST'])
+@login_required
+def pay_loan_emi(loan_id):
+    loan = Loan.query.filter_by(id=loan_id, user_id=current_user.id).first()
+    if not loan:
+        flash('Loan not found.', 'danger')
+        return redirect(url_for('loans'))
+    if (loan.remaining_balance or 0.0) <= 0.0:
+        flash(f'"{loan.loan_name}" is already fully paid off!', 'info')
+        return redirect(url_for('loans'))
+
+    default_emi = _effective_loan_emi(loan)
+    emi_raw = request.form.get('emi_payment', '').strip()
+    extra_raw = request.form.get('extra_prepayment', '0').strip()
+    emi_payment = parse_finite_float(emi_raw, default=default_emi) if emi_raw else default_emi
+    extra_prepay = parse_finite_float(extra_raw, default=0.0)
+    date_val = request.form.get('date', datetime.now().strftime('%Y-%m-%d')).strip()
+    acc_id = _parse_optional_int(request.form.get('account_id', '').strip()) or loan.account_id
+
+    if emi_payment is None or extra_prepay is None or emi_payment < 0 or extra_prepay < 0 or (emi_payment + extra_prepay) <= 0:
+        flash('Payment amount must be a valid positive number.', 'danger')
+        return redirect(url_for('loans'))
+    if not validate_iso_date(date_val):
+        date_val = datetime.now().strftime('%Y-%m-%d')
+
+    monthly_interest = round(loan.remaining_balance * (loan.interest_rate / 1200.0), 2)
+    max_payoff = round(loan.remaining_balance + monthly_interest, 2)
+    cash_outflow = round(min(emi_payment + extra_prepay, max_payoff), 2)
+    principal_reduction = round(min(loan.remaining_balance, max(0.0, cash_outflow - monthly_interest)), 2)
+
+    linked_acc = Account.query.filter_by(id=acc_id, user_id=current_user.id).first() if acc_id else None
+    if linked_acc:
+        ok, err_msg = check_sufficient_balance(linked_acc, cash_outflow)
+        if not ok:
+            flash(err_msg, 'danger')
+            return redirect(url_for('loans'))
+
+    txn = Transaction(
+        user_id=current_user.id,
+        account_id=linked_acc.id if linked_acc else None,
+        title=f'{loan.loan_name} EMI Payment',
+        category='Loan & EMI',
+        amount=cash_outflow,
+        txn_type='expense',
+        payment_mode=PAY_BANK_TRANSFER,
+        date=date_val,
+        status='Completed',
+        notes=f'Interest: {format_money(monthly_interest)}, Principal: {format_money(principal_reduction)}'
+    )
+    db.session.add(txn)
+    _apply_transaction_side_effects(
+        current_user.id,
+        linked_acc.id if linked_acc else None,
+        'Loan & EMI',
+        'expense',
+        cash_outflow
+    )
+
+    loan.remaining_balance = round(max(0.0, loan.remaining_balance - principal_reduction), 2)
+    db.session.commit()
+    _flash_budget_threshold_alerts(current_user.id, 'Loan & EMI')
+    flash(
+        f'Recorded {format_money(cash_outflow)} for "{loan.loan_name}" '
+        f'(Interest: {format_money(monthly_interest)}, Principal: {format_money(principal_reduction)}). '
+        f'Remaining: {format_money(loan.remaining_balance)}.',
+        'success'
+    )
+    return redirect(url_for('loans'))
+
+
+@app.route('/delete-loan/<int:loan_id>', methods=['POST'])
+@login_required
+def delete_loan(loan_id):
+    loan = Loan.query.filter_by(id=loan_id, user_id=current_user.id).first()
+    if loan:
+        name = loan.loan_name
+        db.session.delete(loan)
+        db.session.commit()
+        flash(f'Loan "{name}" removed.', 'info')
+    return redirect(url_for('loans'))
 
 
 if __name__ == '__main__':
