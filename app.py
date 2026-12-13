@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import math
+import time
 import calendar
 import secrets
 import smtplib
@@ -12,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse, quote
 import urllib.request
 from itsdangerous import URLSafeTimedSerializer, SignatureExpired, BadTimeSignature
-from flask import Flask, render_template, redirect, url_for, request, flash, session, Response
+from flask import Flask, render_template, redirect, url_for, request, flash, session, Response, jsonify
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
 from sqlalchemy import func, text
@@ -26,8 +27,11 @@ app = Flask(__name__)
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'finaxis-secure-production-key-2024')
 app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('SQLALCHEMY_DATABASE_URI', 'sqlite:///users.db')
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+IS_PRODUCTION = (os.environ.get('FLASK_ENV') == 'production') or bool(os.environ.get('RENDER'))
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+if IS_PRODUCTION:
+    app.config['SESSION_COOKIE_SECURE'] = True
 app.config['PERMANENT_SESSION_LIFETIME'] = 2592000
 
 db.init_app(app)
@@ -60,6 +64,21 @@ def _seed_fx_rate_cache():
         db.session.commit()
 
 
+PERF_INDEX_STATEMENTS = (
+    "CREATE INDEX IF NOT EXISTS idx_txn_user_type_date ON transactions (user_id, txn_type, date)",
+    "CREATE INDEX IF NOT EXISTS idx_txn_user_date ON transactions (user_id, date)",
+    "CREATE INDEX IF NOT EXISTS idx_budget_user_period ON budget_categories (user_id, period)",
+    "CREATE INDEX IF NOT EXISTS idx_notif_user_read ON notifications (user_id, is_read)",
+    "CREATE INDEX IF NOT EXISTS idx_notif_user_dedup ON notifications (user_id, dedup_key)",
+)
+
+
+def _ensure_performance_indexes():
+    for stmt in PERF_INDEX_STATEMENTS:
+        db.session.execute(text(stmt))
+    db.session.commit()
+
+
 def ensure_schema_migrations():
     global _SCHEMA_MIGRATED
     if _SCHEMA_MIGRATED:
@@ -84,6 +103,7 @@ def ensure_schema_migrations():
         db.session.commit()
         for model_cls in (Notification, RecurringBill, Loan, FxRateCache):
             model_cls.__table__.create(db.engine, checkfirst=True)
+        _ensure_performance_indexes()
         _seed_fx_rate_cache()
         _SCHEMA_MIGRATED = True
     except Exception:
@@ -191,6 +211,41 @@ def get_period_keys():
 def is_future_txn(txn, today_str=None):
     cutoff = today_str or datetime.now().strftime('%Y-%m-%d')
     return bool(txn.date and txn.date > cutoff)
+
+
+def _query_grouped_expense_spends(user_id, prefix, cutoff):
+    cat_expr = func.trim(func.lower(Transaction.category))
+    rows = db.session.query(
+        cat_expr,
+        func.coalesce(func.sum(Transaction.amount), 0.0)
+    ).filter(
+        Transaction.user_id == user_id,
+        Transaction.txn_type == 'expense',
+        Transaction.date.like(f'{prefix}%'),
+        Transaction.date <= cutoff
+    ).group_by(cat_expr).all()
+    return {row[0]: round(float(row[1] or 0.0), 2) for row in rows if row[0]}
+
+
+def compute_all_budget_spends(user_id, budgets, month_key=None, year_key=None, today_str=None):
+    if not budgets:
+        return {}
+    keys = get_period_keys()
+    m_key = month_key or keys['current_month_key']
+    y_key = year_key or keys['current_year_key']
+    cutoff = today_str or keys['today_str']
+
+    has_monthly = any(b.period != 'Yearly' for b in budgets)
+    has_yearly = any(b.period == 'Yearly' for b in budgets)
+    monthly_map = _query_grouped_expense_spends(user_id, m_key, cutoff) if has_monthly else {}
+    yearly_map = _query_grouped_expense_spends(user_id, y_key, cutoff) if has_yearly else {}
+
+    result = {}
+    for b in budgets:
+        norm_name = (b.name or '').strip().lower()
+        lookup = yearly_map if b.period == 'Yearly' else monthly_map
+        result[b.id] = lookup.get(norm_name, 0.0)
+    return result
 
 
 def compute_budget_spent(user_id, budget, month_key=None, year_key=None, today_str=None):
@@ -391,12 +446,35 @@ def csrf_protect():
             return redirect(request.referrer or url_for('dashboard'))
 
 
+@app.after_request
+def apply_security_and_cache_headers(response):
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
+    response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+    response.headers.setdefault('Permissions-Policy', 'geolocation=(), microphone=(), camera=()')
+
+    if request.path.startswith('/static/'):
+        response.headers['Cache-Control'] = 'public, max-age=86400'
+    elif current_user.is_authenticated:
+        response.headers['Cache-Control'] = 'no-store'
+
+    if request.method == 'POST' and current_user.is_authenticated:
+        session['notif_sync_dirty'] = True
+    return response
+
+
+@app.route('/healthz')
+def healthz():
+    return jsonify({'status': 'ok', 'app': 'FinAxis'}), 200
+
+
 def _collect_budget_alerts(user):
     keys = get_period_keys()
+    budgets = list(user.budgets)
+    spends = compute_all_budget_spends(user.id, budgets, keys['current_month_key'], keys['current_year_key'], keys['today_str'])
     alerts = []
-    for b in user.budgets:
-        live_spent = compute_budget_spent(user.id, b, keys['current_month_key'], keys['current_year_key'], keys['today_str'])
-        item = build_live_budget_item(b, live_spent)
+    for b in budgets:
+        item = build_live_budget_item(b, spends.get(b.id, 0.0))
         if item['is_alert']:
             alerts.append({
                 'id': item['id'],
@@ -475,10 +553,8 @@ def _compute_sidebar_summary(user):
     ), 2)
     monthly_budgets = [b for b in user.budgets if b.period == 'Monthly']
     tot_alloc = round(sum(b.allocated for b in monthly_budgets), 2)
-    tot_sp = round(sum(
-        compute_budget_spent(user.id, b, now_prefix, keys['current_year_key'], cutoff)
-        for b in monthly_budgets
-    ), 2)
+    spends = compute_all_budget_spends(user.id, monthly_budgets, now_prefix, keys['current_year_key'], cutoff)
+    tot_sp = round(sum(spends.get(b.id, 0.0) for b in monthly_budgets), 2)
     b_pct = round((tot_sp / tot_alloc * 100), 1) if tot_alloc > 0 else 0.0
     return {
         'month_label': keys['current_month_label'],
@@ -524,6 +600,15 @@ def _compute_sidebar_portfolio(user):
     }
 
 
+def _should_sync_notifications_now():
+    if request.endpoint in ('notifications', 'insights'):
+        return True
+    if session.get('notif_sync_dirty'):
+        return True
+    last_sync = float(session.get('last_notif_sync') or 0.0)
+    return (time.time() - last_sync) >= 60.0
+
+
 @app.context_processor
 def inject_global_context():
     if 'csrf_token' not in session:
@@ -555,13 +640,16 @@ def inject_global_context():
         'spent': 0.0
     }
 
-    if current_user.is_authenticated and request.endpoint != 'static':
+    if current_user.is_authenticated and request.endpoint not in ('static', 'healthz'):
         budget_alerts = _collect_budget_alerts(current_user)
         investment_alerts = _collect_investment_alerts(current_user)
         goal_alerts = _collect_goal_alerts(current_user)
         sidebar_summary = _compute_sidebar_summary(current_user)
         sidebar_portfolio = _compute_sidebar_portfolio(current_user)
-        _sync_user_notifications(current_user)
+        if _should_sync_notifications_now():
+            _sync_user_notifications(current_user)
+            session['last_notif_sync'] = time.time()
+            session['notif_sync_dirty'] = False
         unread_q = Notification.query.filter_by(
             user_id=current_user.id,
             is_read=False
@@ -1352,10 +1440,8 @@ def _compute_dashboard_budget_kpi(user_id, budgets, period, keys):
         scope_label = f"Monthly Budgets ({keys['current_month_label']})"
 
     total_allocated = round(sum(b.allocated for b in target_budgets), 2)
-    total_spent = round(sum(
-        compute_budget_spent(user_id, b, keys['current_month_key'], keys['current_year_key'], keys['today_str'])
-        for b in target_budgets
-    ), 2)
+    spends = compute_all_budget_spends(user_id, target_budgets, keys['current_month_key'], keys['current_year_key'], keys['today_str'])
+    total_spent = round(sum(spends.get(b.id, 0.0) for b in target_budgets), 2)
     utilization = round((total_spent / total_allocated * 100), 1) if total_allocated > 0 else 0.0
     variance = round(total_allocated - total_spent, 2)
     return total_allocated, total_spent, utilization, variance, scope_label, use_yearly
@@ -1371,8 +1457,8 @@ def dashboard():
     scoped_actual = scope['scoped_actual']
     scoped_all = scope['scoped_all']
 
-    budgets = BudgetCategory.query.filter_by(user_id=current_user.id).all()
-    accounts = Account.query.filter_by(user_id=current_user.id).all()
+    budgets = list(current_user.budgets)
+    accounts = list(current_user.accounts)
 
     income_txns = [t for t in scoped_actual if t.txn_type == 'income']
     expense_txns = [t for t in scoped_actual if t.txn_type == 'expense']
@@ -1501,9 +1587,9 @@ def budgets():
 
     monthly_budgets = []
     yearly_budgets = []
+    spends_map = compute_all_budget_spends(current_user.id, budgets_list, selected_month, selected_year, cutoff)
     for b in budgets_list:
-        live_spent = compute_budget_spent(current_user.id, b, selected_month, selected_year, cutoff)
-        item = build_live_budget_item(b, live_spent)
+        item = build_live_budget_item(b, spends_map.get(b.id, 0.0))
         if b.period == 'Monthly':
             monthly_budgets.append(item)
         else:
@@ -2565,11 +2651,9 @@ def reports():
     keys = scope['keys']
     transactions = scope['scoped_actual']
     raw_budgets = BudgetCategory.query.filter_by(user_id=current_user.id).all()
+    spends_map = compute_all_budget_spends(current_user.id, raw_budgets, scope['target_month'], scope['target_year'], keys['today_str'])
     live_budgets = [
-        build_live_budget_item(
-            b,
-            compute_budget_spent(current_user.id, b, scope['target_month'], scope['target_year'], keys['today_str'])
-        )
+        build_live_budget_item(b, spends_map.get(b.id, 0.0))
         for b in raw_budgets
     ]
 
@@ -3448,9 +3532,9 @@ def _score_budget_discipline(user, month_key, keys):
         return 0, 0, 0, [], "No monthly budgets set yet — create budgets to unlock up to 30 pts."
     under_count = 0
     over_names = []
+    spends_map = compute_all_budget_spends(user.id, monthly_budgets, month_key, keys['current_year_key'], keys['today_str'])
     for b in monthly_budgets:
-        sp = compute_budget_spent(user.id, b, month_key, keys['current_year_key'], keys['today_str'])
-        if sp <= b.allocated:
+        if spends_map.get(b.id, 0.0) <= b.allocated:
             under_count += 1
         else:
             over_names.append(b.name)
@@ -6907,7 +6991,8 @@ def _qa_budgets(user, keys):
             'action_label': 'Open Budgets',
             'action_url': url_for('budgets'),
         }
-    items = [build_live_budget_item(b, compute_budget_spent(user.id, b, keys['current_month_key'], keys['current_year_key'], keys['today_str'])) for b in monthly_b]
+    spends_map = compute_all_budget_spends(user.id, monthly_b, keys['current_month_key'], keys['current_year_key'], keys['today_str'])
+    items = [build_live_budget_item(b, spends_map.get(b.id, 0.0)) for b in monthly_b]
     alloc = round(sum(i['allocated'] for i in items), 2)
     spent = round(sum(i['spent'] for i in items), 2)
     rem = round(alloc - spent, 2)
@@ -7484,10 +7569,462 @@ def sync_fx_rates():
     return redirect(url_for('settings', tab='profile'))
 
 
-if __name__ == '__main__':
+# ==========================================================================
+# Milestone 4 (Final): Real PDF & Excel (.xlsx) Financial Reports & Boot
+# ==========================================================================
+
+EXCEL_HEADER_FILL_HEX = '1E3A8A'
+EXCEL_NUM_FMT = '#,##0.00'
+EXCEL_PCT_FMT = '0.0"%"'
+
+
+def _xml_escape_pdf(text_val):
+    return str(text_val or '').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+
+def _format_pdf_money(amount, currency_code, currency_symbol):
+    val = float(amount or 0.0)
+    is_neg = val < 0
+    try:
+        currency_symbol.encode('latin-1')
+        prefix = currency_symbol
+    except UnicodeEncodeError:
+        prefix = f'{currency_code} '
+    formatted = f'{prefix}{abs(val):,.2f}'
+    return f'-{formatted}' if is_neg else formatted
+
+
+def _safe_report_filename(ext, user, scope):
+    suffix_map = {'year': scope['target_year'], 'month': scope['target_month']}
+    period_slug = suffix_map.get(scope['period'], 'AllTime')
+    safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', (user.fullname or 'User').strip()).strip('_') or 'User'
+    today_tag = datetime.now().strftime('%Y%m%d')
+    return f'FinAxis_Report_{period_slug}_{safe_name}_{today_tag}.{ext}'
+
+
+def _collect_export_report_data(user):
+    all_txns = Transaction.query.filter_by(user_id=user.id).order_by(Transaction.date.desc(), Transaction.id.desc()).all()
+    scope = _resolve_period_scope(all_txns, default_period='month')
+    keys = scope['keys']
+    txns = [t for t in scope['scoped_actual'] if t.txn_type in REGULAR_TXN_TYPES]
+
+    total_income = round(sum(t.amount for t in txns if t.txn_type == 'income'), 2)
+    total_expense = round(sum(t.amount for t in txns if t.txn_type == 'expense'), 2)
+    net_savings = round(total_income - total_expense, 2)
+    savings_rate = round((net_savings / total_income) * 100.0, 1) if total_income > 0 else 0.0
+
+    cat_totals = {}
+    buckets = {'needs': 0.0, 'wants': 0.0, 'savings': 0.0}
+    for t in txns:
+        if t.txn_type == 'expense':
+            cat_totals[t.category] = cat_totals.get(t.category, 0.0) + t.amount
+            buckets[_classify_expense_bucket(t.category)] += t.amount
+
+    top_cats = [
+        {
+            'name': name,
+            'amount': round(amt, 2),
+            'pct': round((amt / total_expense) * 100.0, 1) if total_expense > 0 else 0.0,
+        }
+        for name, amt in sorted(cat_totals.items(), key=lambda x: x[1], reverse=True)
+    ]
+
+    raw_budgets = BudgetCategory.query.filter_by(user_id=user.id).all()
+    spends_map = compute_all_budget_spends(user.id, raw_budgets, scope['target_month'], scope['target_year'], keys['today_str'])
+    live_budgets = [build_live_budget_item(b, spends_map.get(b.id, 0.0)) for b in raw_budgets]
+
+    health = _compute_financial_health_profile(user)
+    invs = list(user.investments)
+    port_val = round(sum(i.current_value for i in invs), 2)
+    port_inv = round(sum(i.invested_value for i in invs), 2)
+    port_gain = round(port_val - port_inv, 2)
+    port_pct = round((port_gain / port_inv) * 100.0, 2) if port_inv > 0 else 0.0
+
+    active_loans = [ln for ln in user.loans if (ln.remaining_balance or 0.0) > 0.01]
+    total_debt = round(sum(ln.remaining_balance for ln in active_loans), 2)
+    total_emi = round(sum(_effective_loan_emi(ln) for ln in active_loans), 2)
+
+    curr_code, curr_sym = get_user_currency_info()
+    top_note = (
+        f" Top expense category: {top_cats[0]['name']} ({_format_pdf_money(top_cats[0]['amount'], curr_code, curr_sym)})."
+        if top_cats else ' No expenses were recorded during this period.'
+    )
+    verdict = (
+        f"During {scope['period_label']}, total income was {_format_pdf_money(total_income, curr_code, curr_sym)}, "
+        f"total expenses were {_format_pdf_money(total_expense, curr_code, curr_sym)}, and net savings reached "
+        f"{_format_pdf_money(net_savings, curr_code, curr_sym)} ({savings_rate}% savings rate).{top_note}"
+    )
+
+    return {
+        'user': user,
+        'scope': scope,
+        'txns': txns,
+        'total_income': total_income,
+        'total_expense': total_expense,
+        'net_savings': net_savings,
+        'savings_rate': savings_rate,
+        'essential': round(buckets['needs'], 2),
+        'discretionary': round(buckets['wants'], 2),
+        'savings_outflows': round(buckets['savings'], 2),
+        'top_cats': top_cats,
+        'live_budgets': live_budgets,
+        'health': health,
+        'investments': invs,
+        'port_val': port_val,
+        'port_inv': port_inv,
+        'port_gain': port_gain,
+        'port_pct': port_pct,
+        'goals': list(user.goals),
+        'bills': [b for b in user.recurring_bills if b.is_active],
+        'loans': list(user.loans),
+        'total_debt': total_debt,
+        'total_emi': total_emi,
+        'curr_code': curr_code,
+        'curr_sym': curr_sym,
+        'verdict': verdict,
+        'generated_on': datetime.now().strftime('%B %d, %Y'),
+    }
+
+
+def _style_excel_header(ws, headers):
+    from openpyxl.styles import Font, PatternFill, Alignment
+    ws.append(headers)
+    header_fill = PatternFill(start_color=EXCEL_HEADER_FILL_HEX, end_color=EXCEL_HEADER_FILL_HEX, fill_type='solid')
+    header_font = Font(color='FFFFFF', bold=True, size=11)
+    for cell in ws[1]:
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal='left', vertical='center')
+    ws.freeze_panes = 'A2'
+    ws.row_dimensions[1].height = 24
+
+
+def _autofit_excel_columns(ws):
+    from openpyxl.utils import get_column_letter
+    for col_idx, col_cells in enumerate(ws.columns, start=1):
+        max_len = max((len(str(c.value or '')) for c in col_cells), default=10)
+        ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 4, 12), 44)
+
+
+def _build_excel_summary_sheet(wb, data):
+    ws = wb.active
+    ws.title = 'Executive Summary'
+    _style_excel_header(ws, ['Metric', 'Value', 'Notes'])
+    cib = data['health']['cibil']
+    cib_val = f"{cib['score']} / 900 ({cib['band_label']})" if cib['has_data'] else 'No Data Yet'
+    ov = data['health']['overall']
+    rows = [
+        ('Account Holder', sanitize_csv_cell(data['user'].business_name or data['user'].fullname), data['user'].role_title),
+        ('Report Period', data['scope']['period_label'], f"Generated on {data['generated_on']}"),
+        ('Currency', f"{data['curr_code']} ({data['curr_sym']})", 'All figures in account currency'),
+        ('Total Income', data['total_income'], 'Transfers excluded'),
+        ('Total Expenses', data['total_expense'], 'Transfers excluded'),
+        ('Net Savings / Profit', data['net_savings'], 'Income minus expenses'),
+        ('Savings Rate (%)', data['savings_rate'], 'Net savings divided by total income'),
+        ('Essential / Operating Expenses', data['essential'], 'Fixed & core needs'),
+        ('Discretionary / Lifestyle Expenses', data['discretionary'], 'Lifestyle & variable wants'),
+        ('Savings & Goal Outflows', data['savings_outflows'], 'SIPs, savings & goal deposits'),
+        ('Overall Financial Health Score', f"{ov['score']} / 100 (Grade {ov['grade']})", ov['status_label']),
+        ('CIBIL Credit Score', cib_val, 'Live FinAxis estimate or user override'),
+        ('Investment Portfolio Value', data['port_val'], f"Return: {data['port_pct']:+.2f}%"),
+        ('Total Outstanding Loan Debt', data['total_debt'], f"Monthly EMI: {data['total_emi']:.2f}"),
+    ]
+    for metric, val, note in rows:
+        ws.append([metric, val, note])
+        if isinstance(val, (int, float)):
+            ws.cell(row=ws.max_row, column=2).number_format = EXCEL_PCT_FMT if '(%)' in metric else EXCEL_NUM_FMT
+    _autofit_excel_columns(ws)
+
+
+def _build_excel_transactions_sheet(wb, data):
+    ws = wb.create_sheet('Transactions')
+    _style_excel_header(ws, ['Date', 'Title', 'Category', 'Type', 'Amount', 'Payment Mode', 'Notes'])
+    for t in data['txns']:
+        ws.append([
+            sanitize_csv_cell(t.date),
+            sanitize_csv_cell(t.title),
+            sanitize_csv_cell(t.category),
+            sanitize_csv_cell(t.txn_type.capitalize()),
+            round(float(t.amount or 0.0), 2),
+            sanitize_csv_cell(t.payment_mode or ''),
+            sanitize_csv_cell(t.notes or ''),
+        ])
+        ws.cell(row=ws.max_row, column=5).number_format = EXCEL_NUM_FMT
+    _autofit_excel_columns(ws)
+
+
+def _build_excel_budgets_sheet(wb, data):
+    ws = wb.create_sheet('Budgets')
+    _style_excel_header(ws, ['Category', 'Period', 'Allocated', 'Live Spent', 'Remaining', 'Usage (%)', 'Status'])
+    for b in data['live_budgets']:
+        ws.append([
+            sanitize_csv_cell(b['name']),
+            sanitize_csv_cell(b['period']),
+            b['allocated'],
+            b['spent'],
+            b['remaining'],
+            b['percentage'],
+            sanitize_csv_cell(b['status']),
+        ])
+        for col_i in (3, 4, 5):
+            ws.cell(row=ws.max_row, column=col_i).number_format = EXCEL_NUM_FMT
+        ws.cell(row=ws.max_row, column=6).number_format = EXCEL_PCT_FMT
+    _autofit_excel_columns(ws)
+
+
+def _build_excel_wealth_sheet(wb, data):
+    ws = wb.create_sheet('Investments & Goals')
+    _style_excel_header(ws, ['Section', 'Name', 'Category / Type', 'Invested / Saved', 'Current / Target', 'Gain / Remaining', 'Return / Progress (%)', 'Status'])
+    for inv in data['investments']:
+        ws.append([
+            'Investment',
+            sanitize_csv_cell(inv.asset_name),
+            sanitize_csv_cell(inv.asset_type),
+            inv.invested_value,
+            inv.current_value,
+            inv.absolute_return,
+            inv.return_pct,
+            sanitize_csv_cell(inv.ticker or 'Holding'),
+        ])
+        for col_i in (4, 5, 6):
+            ws.cell(row=ws.max_row, column=col_i).number_format = EXCEL_NUM_FMT
+        ws.cell(row=ws.max_row, column=7).number_format = EXCEL_PCT_FMT
+    for g in data['goals']:
+        ws.append([
+            'Goal',
+            sanitize_csv_cell(g.goal_name),
+            sanitize_csv_cell(g.goal_type),
+            round(float(g.current_amount or 0.0), 2),
+            round(float(g.target_amount or 0.0), 2),
+            g.remaining_amount,
+            g.progress_pct,
+            sanitize_csv_cell(g.computed_status),
+        ])
+        for col_i in (4, 5, 6):
+            ws.cell(row=ws.max_row, column=col_i).number_format = EXCEL_NUM_FMT
+        ws.cell(row=ws.max_row, column=7).number_format = EXCEL_PCT_FMT
+    _autofit_excel_columns(ws)
+
+
+def _build_excel_obligations_sheet(wb, data):
+    ws = wb.create_sheet('Bills & Loans')
+    _style_excel_header(ws, ['Kind', 'Name', 'Category / Type', 'Amount / Balance', 'Monthly EMI / Freq', 'Rate (%) / Due', 'Next Due / Payoff (%)'])
+    for b in data['bills']:
+        ws.append([
+            'Recurring Bill',
+            sanitize_csv_cell(b.title),
+            sanitize_csv_cell(b.category),
+            round(float(b.amount or 0.0), 2),
+            sanitize_csv_cell(b.frequency),
+            f'Day {b.due_day}',
+            sanitize_csv_cell(b.next_due_date),
+        ])
+        ws.cell(row=ws.max_row, column=4).number_format = EXCEL_NUM_FMT
+    for ln in data['loans']:
+        ws.append([
+            'Loan',
+            sanitize_csv_cell(ln.loan_name),
+            sanitize_csv_cell(ln.loan_type),
+            round(float(ln.remaining_balance or 0.0), 2),
+            _effective_loan_emi(ln),
+            round(float(ln.interest_rate or 0.0), 2),
+            f'{ln.payoff_pct}% paid',
+        ])
+        ws.cell(row=ws.max_row, column=4).number_format = EXCEL_NUM_FMT
+        ws.cell(row=ws.max_row, column=5).number_format = EXCEL_NUM_FMT
+        ws.cell(row=ws.max_row, column=6).number_format = EXCEL_PCT_FMT
+    _autofit_excel_columns(ws)
+
+
+@app.route('/export/report-excel')
+@login_required
+def export_report_excel():
+    import openpyxl
+    data = _collect_export_report_data(current_user)
+    wb = openpyxl.Workbook()
+    _build_excel_summary_sheet(wb, data)
+    _build_excel_transactions_sheet(wb, data)
+    _build_excel_budgets_sheet(wb, data)
+    _build_excel_wealth_sheet(wb, data)
+    _build_excel_obligations_sheet(wb, data)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    filename = _safe_report_filename('xlsx', current_user, data['scope'])
+    return Response(
+        buf.getvalue(),
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        headers={'Content-Disposition': f'attachment; filename={filename}'}
+    )
+
+
+def _make_pdf_table(rows, col_widths):
+    from reportlab.lib import colors
+    from reportlab.platypus import Table, TableStyle
+    tbl = Table(rows, colWidths=col_widths, repeatRows=1)
+    tbl.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1E3A8A')),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, 0), 9),
+        ('FONTSIZE', (0, 1), (-1, -1), 8.5),
+        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#F8FAFC')]),
+        ('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#CBD5E1')),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+        ('LEFTPADDING', (0, 0), (-1, -1), 6),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+    ]))
+    return tbl
+
+
+def _append_pdf_header_and_summary(story, data, styles):
+    from reportlab.lib import colors
+    from reportlab.platypus import Paragraph, Spacer, Table, TableStyle
+
+    def fmt_m(val):
+        return _format_pdf_money(val, data['curr_code'], data['curr_sym'])
+
+    banner = Table([
+        [f"FinAxis Executive Financial Report  |  {data['scope']['period_label']}"],
+        [f"Account Holder: {data['user'].business_name or data['user'].fullname} ({data['user'].role_title})   |   Currency: {data['curr_code']}   |   Generated: {data['generated_on']}"],
+    ], colWidths=[520])
+    banner.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#1E3A8A')),
+        ('TEXTCOLOR', (0, 0), (-1, -1), colors.white),
+        ('FONTNAME', (0, 0), (0, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (0, 0), 13),
+        ('FONTSIZE', (0, 1), (0, 1), 8.5),
+        ('TOPPADDING', (0, 0), (-1, -1), 7),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 7),
+        ('LEFTPADDING', (0, 0), (-1, -1), 10),
+    ]))
+    story.append(banner)
+    story.append(Spacer(1, 10))
+    story.append(Paragraph(_xml_escape_pdf(data['verdict']), styles['Normal']))
+    story.append(Spacer(1, 10))
+
+    kpi_rows = [
+        ['Financial Summary Metric', 'Amount / Value', 'Notes'],
+        ['Total Income', fmt_m(data['total_income']), 'Transfers excluded'],
+        ['Total Expenses', fmt_m(data['total_expense']), 'Transfers excluded'],
+        ['Net Savings / Profit', fmt_m(data['net_savings']), f"{data['savings_rate']}% savings rate"],
+        ['Essential / Operating Outflows', fmt_m(data['essential']), 'Core fixed & need categories'],
+        ['Discretionary / Lifestyle Outflows', fmt_m(data['discretionary']), 'Variable lifestyle spending'],
+        ['Savings & Goal Outflows', fmt_m(data['savings_outflows']), 'SIPs & goal deposits'],
+    ]
+    story.append(_make_pdf_table(kpi_rows, [210, 130, 180]))
+    story.append(Spacer(1, 12))
+
+
+def _append_pdf_health_and_budgets(story, data, styles):
+    from reportlab.platypus import Paragraph, Spacer
+
+    def fmt_m(val):
+        return _format_pdf_money(val, data['curr_code'], data['curr_sym'])
+
+    ov = data['health']['overall']
+    cib = data['health']['cibil']
+    cib_str = f"{cib['score']} / 900 ({cib['band_label']})" if cib['has_data'] else 'No Data Yet'
+
+    story.append(Paragraph(
+        f"<b>Financial Health &amp; CIBIL Snapshot</b> — Overall: {ov['score']}/100 (Grade {_xml_escape_pdf(ov['grade'])}) | CIBIL: {_xml_escape_pdf(cib_str)}",
+        styles['Heading3']
+    ))
+    pillar_rows = [['Health Pillar', 'Points Earned', 'Max Points', 'Completion']]
+    for p in ov['pillars']:
+        pillar_rows.append([p['name'], str(p['points']), str(p['max_points']), f"{p['pct']}%"])
+    story.append(_make_pdf_table(pillar_rows, [210, 100, 100, 110]))
+    story.append(Spacer(1, 12))
+
+    story.append(Paragraph('<b>Top Expense Categories &amp; Live Budget Status</b>', styles['Heading3']))
+    cat_rows = [['Expense Category', 'Spent', 'Share of Spending']]
+    for c in data['top_cats'][:8]:
+        cat_rows.append([c['name'][:45], fmt_m(c['amount']), f"{c['pct']}%"])
+    if len(cat_rows) == 1:
+        cat_rows.append(['No expenses recorded in this period.', fmt_m(0.0), '0.0%'])
+    story.append(_make_pdf_table(cat_rows, [260, 140, 120]))
+    story.append(Spacer(1, 8))
+
+    bud_rows = [['Budget Category', 'Period', 'Spent', 'Limit', 'Status']]
+    for b in data['live_budgets'][:10]:
+        bud_rows.append([b['name'][:34], b['period'], fmt_m(b['spent']), fmt_m(b['allocated']), f"{b['status']} ({b['percentage']}%)"])
+    if len(bud_rows) == 1:
+        bud_rows.append(['No budgets configured yet.', '-', fmt_m(0.0), fmt_m(0.0), '-'])
+    story.append(_make_pdf_table(bud_rows, [160, 65, 95, 95, 105]))
+    story.append(Spacer(1, 12))
+
+
+def _append_pdf_wealth_and_goals(story, data, styles):
+    from reportlab.platypus import Paragraph, Spacer
+
+    def fmt_m(val):
+        return _format_pdf_money(val, data['curr_code'], data['curr_sym'])
+
+    story.append(Paragraph(
+        f"<b>Portfolio &amp; Savings Goals Summary</b> — Portfolio: {_xml_escape_pdf(fmt_m(data['port_val']))} ({data['port_pct']:+.2f}%) | Outstanding Debt: {_xml_escape_pdf(fmt_m(data['total_debt']))}",
+        styles['Heading3']
+    ))
+    inv_rows = [['Holding', 'Type', 'Invested', 'Current Value', 'Return']]
+    for inv in data['investments'][:8]:
+        inv_rows.append([inv.asset_name[:32], inv.asset_type, fmt_m(inv.invested_value), fmt_m(inv.current_value), f"{inv.return_pct:+.1f}%"])
+    if len(inv_rows) == 1:
+        inv_rows.append(['No investments recorded yet.', '-', fmt_m(0.0), fmt_m(0.0), '0.0%'])
+    story.append(_make_pdf_table(inv_rows, [175, 85, 95, 95, 70]))
+    story.append(Spacer(1, 8))
+
+    goal_rows = [['Savings Goal', 'Saved', 'Target', 'Progress', 'Status']]
+    for g in data['goals'][:8]:
+        goal_rows.append([g.goal_name[:34], fmt_m(g.current_amount), fmt_m(g.target_amount), f"{g.progress_pct}%", g.computed_status])
+    if len(goal_rows) == 1:
+        goal_rows.append(['No savings goals added yet.', fmt_m(0.0), fmt_m(0.0), '0.0%', '-'])
+    story.append(_make_pdf_table(goal_rows, [175, 95, 95, 70, 85]))
+
+
+@app.route('/export/report-pdf')
+@login_required
+def export_report_pdf():
+    from reportlab.lib.pagesizes import letter
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import SimpleDocTemplate
+
+    data = _collect_export_report_data(current_user)
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=letter, leftMargin=46, rightMargin=46, topMargin=36, bottomMargin=36)
+    styles = getSampleStyleSheet()
+    story = []
+    _append_pdf_header_and_summary(story, data, styles)
+    _append_pdf_health_and_budgets(story, data, styles)
+    _append_pdf_wealth_and_goals(story, data, styles)
+    doc.build(story)
+
+    buf.seek(0)
+    filename = _safe_report_filename('pdf', current_user, data['scope'])
+    return Response(
+        buf.getvalue(),
+        mimetype='application/pdf',
+        headers={'Content-Disposition': f'attachment; filename={filename}'}
+    )
+
+
+def _bootstrap_app_database():
     with app.app_context():
         db.create_all()
         ensure_schema_migrations()
         init_seed_demo_accounts()
-        print(" * FinAxis Platform Initialized (Multi-Currency & Multi-Month Seeded).")
-    app.run(debug=True, port=5000)
+
+
+if not os.environ.get('FINAXIS_SKIP_BOOT'):
+    try:
+        _bootstrap_app_database()
+    except Exception:
+        pass
+
+
+if __name__ == '__main__':
+    _bootstrap_app_database()
+    debug_mode = os.environ.get('FLASK_DEBUG', '0').strip().lower() in ('1', 'true', 'yes')
+    port = int(os.environ.get('PORT', '5000'))
+    print(" * FinAxis Platform Initialized (Multi-Currency & Multi-Month Seeded).")
+    app.run(debug=debug_mode, port=port)

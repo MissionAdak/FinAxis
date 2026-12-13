@@ -7,10 +7,15 @@ import subprocess
 import tempfile
 import io
 import json
+import time
 import html as html_lib
 from unittest.mock import patch
 from datetime import datetime, timedelta
-from app import app, db, init_seed_demo_accounts, compute_budget_spent, CURRENCIES, get_period_keys, send_email_optional
+from sqlalchemy import text
+from app import (
+    app, db, init_seed_demo_accounts, compute_budget_spent,
+    compute_all_budget_spends, CURRENCIES, get_period_keys, send_email_optional
+)
 from models import (
     User, Investment, PortfolioHistory, Goal, GoalTransaction, Account,
     Transaction, BudgetCategory, Notification, RecurringBill, Loan, FxRateCache
@@ -684,6 +689,16 @@ def test_empty_account_safety():
             inv_html = client.get('/investments').get_data(as_text=True)
             assert 'No portfolio history yet' in inv_html
 
+            # Empty user PDF & Excel exports must succeed cleanly with zero crashes
+            empty_pdf = client.get('/export/report-pdf?period=month')
+            assert empty_pdf.status_code == 200
+            assert 'application/pdf' in empty_pdf.content_type
+            assert empty_pdf.data.startswith(b'%PDF-')
+
+            empty_xlsx = client.get('/export/report-excel?period=month')
+            assert empty_xlsx.status_code == 200
+            assert 'spreadsheetml.sheet' in empty_xlsx.content_type
+
             # Ensure visiting all routes NEVER silently seeded fake data
             with app.app_context():
                 u = User.query.filter_by(email=test_email).first()
@@ -1083,6 +1098,132 @@ def test_milestone4_copilot_tax_sync_pwa():
         assert 'Input Tax Credit (ITC)' in csv_text
 
 
+def test_milestone4_reporting_perf_security():
+    import openpyxl
+
+    # --- 1. Unauthenticated Security & /healthz Probe ---
+    with app.test_client() as anon:
+        hz = anon.get('/healthz')
+        assert hz.status_code == 200
+        hz_json = json.loads(hz.get_data(as_text=True))
+        assert hz_json.get('status') == 'ok'
+        assert hz_json.get('app') == 'FinAxis'
+        assert hz.headers.get('X-Content-Type-Options') == 'nosniff'
+        assert hz.headers.get('X-Frame-Options') == 'SAMEORIGIN'
+        assert hz.headers.get('Referrer-Policy') == 'strict-origin-when-cross-origin'
+        assert 'geolocation=()' in (hz.headers.get('Permissions-Policy') or '')
+
+        static_resp = anon.get('/static/manifest.json')
+        assert static_resp.status_code == 200
+        assert 'max-age=86400' in (static_resp.headers.get('Cache-Control') or '')
+
+        pdf_unauth = anon.get('/export/report-pdf', follow_redirects=False)
+        assert pdf_unauth.status_code == 302
+        assert '/login' in (pdf_unauth.headers.get('Location') or '')
+
+        xlsx_unauth = anon.get('/export/report-excel', follow_redirects=False)
+        assert xlsx_unauth.status_code == 302
+        assert '/login' in (xlsx_unauth.headers.get('Location') or '')
+
+    # --- 2. Database Indexes & Batched Budget Query Parity ---
+    with app.app_context():
+        txn_indexes = {row[1] for row in db.session.execute(text("PRAGMA index_list(transactions)")).fetchall()}
+        assert 'idx_txn_user_type_date' in txn_indexes
+        assert 'idx_txn_user_date' in txn_indexes
+        bud_indexes = {row[1] for row in db.session.execute(text("PRAGMA index_list(budget_categories)")).fetchall()}
+        assert 'idx_budget_user_period' in bud_indexes
+        notif_indexes = {row[1] for row in db.session.execute(text("PRAGMA index_list(notifications)")).fetchall()}
+        assert 'idx_notif_user_read' in notif_indexes
+        assert 'idx_notif_user_dedup' in notif_indexes
+
+        u = User.query.filter_by(email='user@personal.com').first()
+        batched = compute_all_budget_spends(u.id, u.budgets)
+        for b in u.budgets:
+            single = compute_budget_spent(u.id, b)
+            assert batched.get(b.id) == single, f'Batched spend mismatch for {b.name}: {batched.get(b.id)} != {single}'
+
+    # --- 3. Authenticated PDF/Excel Exports, Formula Sanitization, Perf & CSRF ---
+    with app.test_client() as client:
+        r = client.get('/login')
+        csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', r.get_data(as_text=True)).group(1)
+        lr = client.post('/login', data={
+            'csrf_token': csrf,
+            'email': 'user@personal.com',
+            'password': 'user123',
+            'role': 'user'
+        }, follow_redirects=True)
+        assert lr.status_code == 200
+        assert 'no-store' in (lr.headers.get('Cache-Control') or '')
+        page_csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', lr.get_data(as_text=True)).group(1)
+
+        # Unsigned POST blocked by CSRF middleware
+        bad_post = client.post('/add-transaction', data={
+            'title': '__CSRF_MUST_BLOCK__',
+            'category': 'Groceries',
+            'amount': '99',
+            'txn_type': 'expense',
+            'payment_mode': 'UPI',
+            'date': datetime.now().strftime('%Y-%m-%d'),
+        }, follow_redirects=True)
+        assert bad_post.status_code == 200
+        assert 'Security verification token invalid' in bad_post.get_data(as_text=True)
+        with app.app_context():
+            assert Transaction.query.filter_by(title='__CSRF_MUST_BLOCK__').first() is None
+
+        # Verify PDF export across month / year / all
+        for per in ('month', 'year', 'all'):
+            pdf_resp = client.get(f'/export/report-pdf?period={per}')
+            assert pdf_resp.status_code == 200
+            assert 'application/pdf' in pdf_resp.content_type
+            assert pdf_resp.data.startswith(b'%PDF-')
+            assert len(pdf_resp.data) > 1000
+
+        # Verify Excel export (5 sheets + Excel formula injection sanitization)
+        today_str = datetime.now().strftime('%Y-%m-%d')
+        formula_title = '=SUM(1+1)__M4_FORMULA__'
+        client.post('/add-transaction', data={
+            'csrf_token': page_csrf,
+            'title': formula_title,
+            'category': 'Groceries',
+            'amount': '42.50',
+            'txn_type': 'expense',
+            'payment_mode': 'UPI',
+            'account_id': '',
+            'date': today_str,
+            'notes': 'Formula test'
+        }, follow_redirects=True)
+        try:
+            xlsx_resp = client.get('/export/report-excel?period=month')
+            assert xlsx_resp.status_code == 200
+            assert 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' in xlsx_resp.content_type
+            wb = openpyxl.load_workbook(io.BytesIO(xlsx_resp.data))
+            expected_sheets = ['Executive Summary', 'Transactions', 'Budgets', 'Investments & Goals', 'Bills & Loans']
+            for sname in expected_sheets:
+                assert sname in wb.sheetnames, f'Missing Excel sheet: {sname}'
+            tx_ws = wb['Transactions']
+            titles = [tx_ws.cell(row=idx, column=2).value for idx in range(2, tx_ws.max_row + 1)]
+            assert f"'{formula_title}" in titles, f'Expected formula-sanitized title in Excel, got {titles[:5]}'
+        finally:
+            with app.app_context():
+                ft = Transaction.query.filter_by(title=formula_title).first()
+                if ft:
+                    db.session.delete(ft)
+                    db.session.commit()
+
+        # Verify /reports UI shows Download PDF & Download Excel buttons
+        rep_html = client.get('/reports?period=month').get_data(as_text=True)
+        assert 'Download PDF (.pdf)' in rep_html
+        assert 'Download Excel (.xlsx)' in rep_html
+
+        # Dashboard performance check (warmed up, under 300ms locally)
+        client.get('/dashboard')
+        t0 = time.perf_counter()
+        d_resp = client.get('/dashboard')
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert d_resp.status_code == 200
+        assert elapsed_ms < 300.0, f'/dashboard took {elapsed_ms:.1f}ms (expected < 300ms)'
+
+
 if __name__ == '__main__':
     test_fintech_platform()
     test_monthly_and_yearly_numeric_parity()
@@ -1090,4 +1231,5 @@ if __name__ == '__main__':
     test_empty_account_safety()
     test_milestone4_transfers_csv_bills_loans()
     test_milestone4_copilot_tax_sync_pwa()
+    test_milestone4_reporting_perf_security()
     print("ALL TESTS PASSED")
