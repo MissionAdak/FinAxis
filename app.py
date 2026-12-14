@@ -17,6 +17,7 @@ from flask import Flask, render_template, redirect, url_for, request, flash, ses
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
 from sqlalchemy import func, text
+from sqlalchemy.exc import IntegrityError
 from models import (
     db, User, Transaction, BudgetCategory, Account, Investment,
     PortfolioHistory, Goal, GoalTransaction, Notification,
@@ -67,6 +68,7 @@ def _seed_fx_rate_cache():
 PERF_INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_txn_user_type_date ON transactions (user_id, txn_type, date)",
     "CREATE INDEX IF NOT EXISTS idx_txn_user_date ON transactions (user_id, date)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_txn_idempotency_key ON transactions (idempotency_key)",
     "CREATE INDEX IF NOT EXISTS idx_budget_user_period ON budget_categories (user_id, period)",
     "CREATE INDEX IF NOT EXISTS idx_notif_user_read ON notifications (user_id, is_read)",
     "CREATE INDEX IF NOT EXISTS idx_notif_user_dedup ON notifications (user_id, dedup_key)",
@@ -97,7 +99,10 @@ def ensure_schema_migrations():
         ]
         if not _migrate_table_columns('users', user_migrations):
             return
-        _migrate_table_columns('transactions', [('to_account_id', 'INTEGER')])
+        _migrate_table_columns('transactions', [
+            ('to_account_id', 'INTEGER'),
+            ('idempotency_key', 'VARCHAR(80)'),
+        ])
         for pref_col in (
             'alert_budget_enabled', 'alert_anomaly_enabled', 'alert_goal_enabled',
             'alert_investment_enabled', 'auto_budget_small_expenses'
@@ -121,6 +126,22 @@ PAY_CREDIT_CARD = 'Credit Card'
 PAY_BANK_TRANSFER = 'Bank Transfer'
 ASSET_MUTUAL_FUND = 'Mutual Fund'
 CAT_SAVINGS_GOALS = 'Savings & Goals'
+CAT_CAFE_COFFEE = 'Cafe & Coffee'
+CAT_FOOD_DINING = 'Food & Dining'
+CAT_SNACKS_STREET = 'Snacks & Street Food'
+CAT_LOCAL_COMMUTE = 'Local Commute & Auto'
+CAT_FREELANCE = 'Freelance / Consulting'
+CAT_LOAN_EMI = 'Loan & EMI'
+HTTP_NOT_FOUND = 'Not Found'
+LBL_INV_PORTFOLIO = 'Investment Portfolio'
+LBL_CURRENT_VALUE = 'Current Value'
+LBL_NO_DATA_YET = 'No Data Yet'
+LBL_RECURRING_BILLS = 'Recurring Bills'
+LBL_MONTHLY_BUDGETS = 'Monthly Budgets'
+LBL_SMART_COPILOT = 'Smart Copilot'
+TPL_COPILOT = 'copilot.html'
+NOTE_TRANSFERS_EXCLUDED = 'Transfers excluded'
+RE_NON_ALNUM = r'[^a-z0-9]+'
 BUDGET_DATACENTER_CAP = 'Annual Datacenter Hardware Cap'
 BUDGET_STOREFRONT_RENOVATION = 'Storefront Annual Renovation'
 BUDGET_VACATION_TRAVEL = 'Annual Vacation & Travel Fund'
@@ -145,12 +166,12 @@ CHART_PALETTE = [
     '#8b5cf6', '#14b8a6', '#f59e0b', '#06b6d4', '#64748b'
 ]
 DEFAULT_EXPENSE_CATEGORIES = [
-    'Cafe & Coffee', 'Food & Dining', 'Snacks & Street Food', 'Groceries',
-    'Local Commute & Auto', 'Shopping', 'Housing & Rent', 'Transportation',
+    CAT_CAFE_COFFEE, CAT_FOOD_DINING, CAT_SNACKS_STREET, 'Groceries',
+    CAT_LOCAL_COMMUTE, 'Shopping', 'Housing & Rent', 'Transportation',
     'Utilities', 'Entertainment', 'Healthcare', CAT_SAVINGS_GOALS, 'Other'
 ]
 DEFAULT_INCOME_CATEGORIES = [
-    'Salary', 'Freelance / Consulting', 'Business Sales',
+    'Salary', CAT_FREELANCE, 'Business Sales',
     'Investments / Dividends', 'Gift / Bonus', 'Other'
 ]
 VALID_ACCOUNT_TYPES = ('Bank', PAY_CREDIT_CARD, 'Wallet', 'Cash')
@@ -462,7 +483,7 @@ def csrf_protect():
 
     parts = request.path.split('/')
     if len(parts) >= 3 and parts[1] == 'q' and not _lookup_quick_token_user(parts[2]):
-        return ('Not Found', 404)
+        return (HTTP_NOT_FOUND, 404)
 
     token = _extract_request_csrf_token()
     if not token or token != session.get('csrf_token'):
@@ -854,7 +875,7 @@ def _build_personal_month_txns(user, m, idx, primary_acc, credit_acc, wallet_acc
     factor = 0.84 + ((idx % 12) * 0.015) + (0.06 if m['year'] == datetime.now().year else 0.0)
     txns = [
         Transaction(user_id=user.id, account_id=primary_acc.id, title='Primary Monthly Salary', category='Salary', amount=round(base_income * factor, 2), txn_type='income', payment_mode=PAY_BANK_TRANSFER, date=_clamp_seed_day(mo_key, 1), status='Completed', notes=f"{m['label']} Monthly salary deposit"),
-        Transaction(user_id=user.id, account_id=primary_acc.id, title='Advisory Consulting Retainer', category='Freelance / Consulting', amount=round(base_income * 0.22 * factor, 2), txn_type='income', payment_mode='UPI', date=_clamp_seed_day(mo_key, 14), status='Completed', notes=f"{m['label']} Consulting payment"),
+        Transaction(user_id=user.id, account_id=primary_acc.id, title='Advisory Consulting Retainer', category=CAT_FREELANCE, amount=round(base_income * 0.22 * factor, 2), txn_type='income', payment_mode='UPI', date=_clamp_seed_day(mo_key, 14), status='Completed', notes=f"{m['label']} Consulting payment"),
         Transaction(user_id=user.id, account_id=primary_acc.id, title='Apartment Monthly Rent', category='Housing & Rent / EMI', amount=round(base_income * 0.29, 2), txn_type='expense', payment_mode=PAY_BANK_TRANSFER, date=_clamp_seed_day(mo_key, 3), status='Completed', notes=f"{m['label']} Monthly rent payment"),
         Transaction(user_id=user.id, account_id=credit_acc.id, title='Supermarket & Household Supplies', category='Groceries & Household Goods', amount=round(base_income * 0.14 * factor, 2), txn_type='expense', payment_mode=PAY_CREDIT_CARD, date=_clamp_seed_day(mo_key, 10), status='Completed', notes=f"{m['label']} Groceries and essentials"),
         Transaction(user_id=user.id, account_id=wallet_acc.id, title='Fiber Internet & Mobile Plan', category='Utilities, Mobile & Internet', amount=round(base_income * 0.06, 2), txn_type='expense', payment_mode='UPI', date=_clamp_seed_day(mo_key, 16), status='Completed', notes=f"{m['label']} Monthly bills"),
@@ -3000,7 +3021,7 @@ def investments():
 
     return render_template(
         'investments.html',
-        page_title='Investment Portfolio',
+        page_title=LBL_INV_PORTFOLIO,
         active_page='investments',
         active_tab=active_tab,
         investments=inv_list,
@@ -3156,7 +3177,7 @@ def export_investments_csv():
     writer = csv.writer(output)
     writer.writerow([
         'Instrument', 'Ticker', 'Asset Type', 'Quantity', 'Avg Purchase Price',
-        'Current Price', 'Invested Value', 'Current Value', 'Absolute Return',
+        'Current Price', 'Invested Value', LBL_CURRENT_VALUE, 'Absolute Return',
         'Return %', 'Day Change %', 'Purchase Date', 'Notes'
     ])
 
@@ -3935,7 +3956,7 @@ def _compute_cibil_score(user, saving_data=None, keys=None):
             'estimated_score': None,
             'is_override': False,
             'cibil_override': None,
-            'band_label': 'No Data Yet',
+            'band_label': LBL_NO_DATA_YET,
             'band_class': 'score-fair',
             'band_color': '#64748b',
             'utilization_pct': 0.0,
@@ -4105,7 +4126,7 @@ def _compute_overall_financial_health_score(user, saving=None, investment=None, 
     if has_activity:
         grade, status_label, color_class = _classify_overall_grade(overall_score)
     else:
-        grade, status_label, color_class = 'N/A', 'No Data Yet', 'score-fair'
+        grade, status_label, color_class = 'N/A', LBL_NO_DATA_YET, 'score-fair'
 
     budget_detail = f"{b_under}/{b_total} monthly budgets within limit" if b_total else "No monthly budgets set yet"
     credit_detail = f"CIBIL {cibil['score']} • {cibil['buffer_months']} mos reserve" if cibil.get('has_data') else "No credit or account data yet"
@@ -4792,7 +4813,7 @@ def _sync_anomaly_notifications(user):
     changed = False
     patterns = _analyze_spending_patterns(user)
     for an in patterns['anomalies'][:4]:
-        slug = re.sub(r'[^a-z0-9]+', '-', an['category'].lower()).strip('-') or 'cat'
+        slug = re.sub(RE_NON_ALNUM, '-', an['category'].lower()).strip('-') or 'cat'
         dkey = f"anomaly-{slug}-{an['kind']}-{patterns['active_month']}"
         if _upsert_notification(user.id, dkey, 'anomaly', 'warning', an['title'], an['detail'], url_for('insights')):
             changed = True
@@ -5865,11 +5886,11 @@ CSV_DATE_FORMATS = (
     '%Y/%m/%d', '%d %b %Y', '%d %B %Y', '%b %d, %Y', '%d-%b-%Y'
 )
 CSV_EXPENSE_CATEGORY_RULES = (
-    ('Cafe & Coffee', ('coffee', 'cafe', 'starbucks', 'ccd', 'third wave', 'blue tokai', 'chai', 'tea', 'latte', 'espresso', 'bakery')),
-    ('Snacks & Street Food', ('snack', 'vada pav', 'samosa', 'ice cream', 'juice', 'pastry', 'chips', 'street food')),
-    ('Food & Dining', ('lunch', 'dinner', 'breakfast', 'restaurant', 'zomato', 'swiggy', 'mcdonald', 'domino', 'kfc', 'pizza', 'burger', 'biryani', 'meal', 'dining', 'ubereats', 'doordash', 'food')),
+    (CAT_CAFE_COFFEE, ('coffee', 'cafe', 'starbucks', 'ccd', 'third wave', 'blue tokai', 'chai', 'tea', 'latte', 'espresso', 'bakery')),
+    (CAT_SNACKS_STREET, ('snack', 'vada pav', 'samosa', 'ice cream', 'juice', 'pastry', 'chips', 'street food')),
+    (CAT_FOOD_DINING, ('lunch', 'dinner', 'breakfast', 'restaurant', 'zomato', 'swiggy', 'mcdonald', 'domino', 'kfc', 'pizza', 'burger', 'biryani', 'meal', 'dining', 'ubereats', 'doordash', 'food')),
     ('Groceries', ('grocery', 'grocer', 'supermarket', 'mart', 'blinkit', 'zepto', 'instamart', 'bigbasket', 'whole foods', 'trader joe', 'costco', 'walmart', 'dmart')),
-    ('Local Commute & Auto', ('auto', 'rickshaw', 'uber', 'ola', 'rapido', 'metro', 'bus', 'local train', 'cab', 'parking')),
+    (CAT_LOCAL_COMMUTE, ('auto', 'rickshaw', 'uber', 'ola', 'rapido', 'metro', 'bus', 'local train', 'cab', 'parking')),
     ('Shopping', ('shopping', 'amazon', 'flipkart', 'myntra', 'zara', 'h&m', 'ajio', 'nykaa', 'clothes', 'shoes', 'mall', 'store', 'purchase', 'product', 'ikea', 'apple store', 'target', 'shop', 'clothing', 'apparel', 'electronics')),
     ('Housing & Rent', ('rent', 'lease', 'landlord', 'apartment', 'mortgage', 'society', 'maintenance')),
     ('Utilities', ('electric', 'electricity', 'water', 'gas', 'broadband', 'fiber', 'internet', 'jio', 'airtel', 'verizon', 'comcast', 'mobile', 'recharge', 'utility', 'power', 'phone bill')),
@@ -5880,7 +5901,7 @@ CSV_EXPENSE_CATEGORY_RULES = (
 )
 CSV_INCOME_CATEGORY_RULES = (
     ('Salary', ('salary', 'payroll', 'wages', 'paycheck', 'stipend')),
-    ('Freelance / Consulting', ('freelance', 'consulting', 'invoice', 'retainer', 'client', 'upwork', 'fiverr')),
+    (CAT_FREELANCE, ('freelance', 'consulting', 'invoice', 'retainer', 'client', 'upwork', 'fiverr')),
     ('Investments / Dividends', ('dividend', 'interest', 'coupon', 'redemption', 'maturity', 'yield')),
     ('Business Sales', ('pos', 'settlement', 'stripe', 'razorpay', 'square', 'sales', 'merchant', 'storefront')),
     ('Gift / Bonus', ('bonus', 'cashback', 'refund', 'reward', 'gift')),
@@ -5936,7 +5957,7 @@ def _find_csv_col(norm_headers, aliases):
 
 
 def _detect_csv_columns(fieldnames):
-    norm_headers = [(h, re.sub(r'[^a-z0-9]+', ' ', (h or '').strip().lower()).strip()) for h in (fieldnames or [])]
+    norm_headers = [(h, re.sub(RE_NON_ALNUM, ' ', (h or '').strip().lower()).strip()) for h in (fieldnames or [])]
     return {
         'date': _find_csv_col(norm_headers, ('date', 'txn date', 'transaction date', 'value date', 'posting date')),
         'title': _find_csv_col(norm_headers, ('description', 'title', 'narration', 'particulars', 'merchant', 'details', 'memo', 'remarks')),
@@ -5951,7 +5972,7 @@ def _detect_csv_columns(fieldnames):
 
 def _match_user_category(low_title, user_categories):
     for cat in user_categories:
-        tokens = [w for w in re.split(r'[^a-z0-9]+', cat.lower()) if len(w) >= 4]
+        tokens = [w for w in re.split(RE_NON_ALNUM, cat.lower()) if len(w) >= 4]
         if any(tok in low_title for tok in tokens):
             return cat
     return None
@@ -6337,7 +6358,7 @@ def bills():
     return render_template(
         'bills.html',
         active_page='bills',
-        page_title='Recurring Bills',
+        page_title=LBL_RECURRING_BILLS,
         bills=bills_list,
         accounts=accounts_list,
         today_str=today_str,
@@ -6778,7 +6799,7 @@ def pay_loan_emi(loan_id):
         user_id=current_user.id,
         account_id=linked_acc.id if linked_acc else None,
         title=f'{loan.loan_name} EMI Payment',
-        category='Loan & EMI',
+        category=CAT_LOAN_EMI,
         amount=cash_outflow,
         txn_type='expense',
         payment_mode=PAY_BANK_TRANSFER,
@@ -6790,14 +6811,14 @@ def pay_loan_emi(loan_id):
     _apply_transaction_side_effects(
         current_user.id,
         linked_acc.id if linked_acc else None,
-        'Loan & EMI',
+        CAT_LOAN_EMI,
         'expense',
         cash_outflow
     )
 
     loan.remaining_balance = round(max(0.0, loan.remaining_balance - principal_reduction), 2)
     db.session.commit()
-    _flash_budget_threshold_alerts(current_user.id, 'Loan & EMI')
+    _flash_budget_threshold_alerts(current_user.id, CAT_LOAN_EMI)
     flash(
         f'Recorded {format_money(cash_outflow)} for "{loan.loan_name}" '
         f'(Interest: {format_money(monthly_interest)}, Principal: {format_money(principal_reduction)}). '
@@ -6856,7 +6877,7 @@ def _nlp_detect_txn_type(low_text):
 def _nlp_extract_amount(text):
     cleaned = re.sub(r'\b\d{4}-\d{2}-\d{2}\b', ' ', text)
     cleaned = re.sub(r'\b\d+\s+days?\s+ago\b', ' ', cleaned, flags=re.I)
-    m = re.search(r'(?:₹|\$|€|£|rs\.?|inr|usd)?\s*(\d[\d,]*(?:\.\d{1,2})?)', cleaned, flags=re.I)
+    m = re.search(r'(\d+(?:,\d+)*(?:\.\d{1,2})?)', cleaned)
     if not m:
         return None
     val = parse_finite_float(m.group(1).replace(',', ''))
@@ -6891,7 +6912,9 @@ def _nlp_extract_title(raw_text, fallback_cat):
     s = re.sub(r'\b(?:via|by|using|through|with)\s+(?:credit card|debit card|bank transfer|upi|gpay|google pay|phonepe|paytm|cash|wallet|netbanking|neft|imps|rtgs|bank)\b', '', s, flags=re.I)
     s = re.sub(r'\b(?:today|yesterday|last week|\d{1,2}\s+days?\s+ago)\b', '', s, flags=re.I)
     s = re.sub(r'^\s*(?:i\s+)?(?:paid|spent|bought|purchased|received|earned|got|logged|added)\b', '', s, flags=re.I)
-    s = re.sub(r'(?:₹|\$|€|£|rs\.?|inr|usd)?\s*\d[\d,]*(?:\.\d{1,2})?', '', s, flags=re.I)
+    s = re.sub(r'[₹$€£]', ' ', s)
+    s = re.sub(r'\b(?:rs\.?|inr|usd)\b', ' ', s, flags=re.I)
+    s = re.sub(r'\b\d+(?:,\d+)*(?:\.\d{1,2})?\b', ' ', s)
     s = re.sub(r'\b(?:for|on|from|at|to|of|a|an|the|my|in)\b', ' ', s, flags=re.I)
     s = re.sub(r'[^a-zA-Z0-9&/\- ]+', ' ', s)
     s = re.sub(r'\s+', ' ', s).strip()
@@ -6980,7 +7003,7 @@ def _qa_recurring_bills(user):
     active = [b for b in user.recurring_bills if b.is_active]
     if not active:
         return {
-            'topic': 'Recurring Bills',
+            'topic': LBL_RECURRING_BILLS,
             'answer': 'You have no active recurring bills scheduled yet. You can add bills manually or click Track Bill on Smart Insights.',
             'metrics': [{'label': 'Monthly Fixed Bills', 'value': format_money(0.0)}],
             'action_label': 'Open Recurring Bills',
@@ -6993,7 +7016,7 @@ def _qa_recurring_bills(user):
     names = ', '.join(f"{b.title} ({b.next_due_date})" for b in due_soon[:3])
     extra = f" Due within 7 days: {names}." if due_soon else ' No bills are due in the next 7 days.'
     return {
-        'topic': 'Recurring Bills',
+        'topic': LBL_RECURRING_BILLS,
         'answer': f"You have {len(active)} active recurring bill(s) totaling {format_money(monthly_tot)}/month.{extra}",
         'metrics': [
             {'label': 'Monthly Fixed', 'value': format_money(monthly_tot)},
@@ -7034,7 +7057,7 @@ def _qa_investments(user):
     invs = user.investments
     if not invs:
         return {
-            'topic': 'Investment Portfolio',
+            'topic': LBL_INV_PORTFOLIO,
             'answer': 'You have no investment holdings recorded yet. Add your stocks, mutual funds, gold, or ETFs to track real returns.',
             'metrics': [{'label': 'Portfolio Value', 'value': format_money(0.0)}],
             'action_label': 'Open Investments',
@@ -7045,10 +7068,10 @@ def _qa_investments(user):
     gain = round(val - cost, 2)
     pct = round((gain / cost) * 100.0, 2) if cost > 0 else 0.0
     return {
-        'topic': 'Investment Portfolio',
+        'topic': LBL_INV_PORTFOLIO,
         'answer': f"Your {len(invs)} investment holding(s) are worth {format_money(val)} (Invested: {format_money(cost)}, P&L: {format_money(gain)} / {pct:+.2f}%).",
         'metrics': [
-            {'label': 'Current Value', 'value': format_money(val)},
+            {'label': LBL_CURRENT_VALUE, 'value': format_money(val)},
             {'label': 'Total Gain/Loss', 'value': f"{format_money(gain)} ({pct:+.1f}%)"},
         ],
         'action_label': 'Open Investments',
@@ -7060,9 +7083,9 @@ def _qa_budgets(user, keys):
     monthly_b = [b for b in user.budgets if b.period == 'Monthly']
     if not monthly_b:
         return {
-            'topic': 'Monthly Budgets',
+            'topic': LBL_MONTHLY_BUDGETS,
             'answer': 'No monthly budgets are configured yet. Create category limits on Budgets or apply recommendations on Smart Insights.',
-            'metrics': [{'label': 'Monthly Budgets', 'value': '0'}],
+            'metrics': [{'label': LBL_MONTHLY_BUDGETS, 'value': '0'}],
             'action_label': 'Open Budgets',
             'action_url': url_for('budgets'),
         }
@@ -7074,7 +7097,7 @@ def _qa_budgets(user, keys):
     over = [i['name'] for i in items if i['spent'] > i['allocated']]
     over_note = f" Over budget: {', '.join(over)}." if over else ' All monthly budgets are within limit.'
     return {
-        'topic': 'Monthly Budgets',
+        'topic': LBL_MONTHLY_BUDGETS,
         'answer': f"In {keys['current_month_label']}, you spent {format_money(spent)} of {format_money(alloc)} budgeted ({format_money(rem)} remaining).{over_note}",
         'metrics': [
             {'label': 'Budget Spent', 'value': format_money(spent)},
@@ -7212,9 +7235,9 @@ def _answer_copilot_question(question, user):
 def copilot():
     accounts_list = Account.query.filter_by(user_id=current_user.id).all()
     return render_template(
-        'copilot.html',
+        TPL_COPILOT,
         active_page='copilot',
-        page_title='Smart Copilot',
+        page_title=LBL_SMART_COPILOT,
         accounts=accounts_list,
         sample_questions=COPILOT_SAMPLE_QUESTIONS,
         parsed_txn=None,
@@ -7232,9 +7255,9 @@ def copilot_parse_transaction():
         flash(err, 'warning')
     accounts_list = Account.query.filter_by(user_id=current_user.id).all()
     return render_template(
-        'copilot.html',
+        TPL_COPILOT,
         active_page='copilot',
-        page_title='Smart Copilot',
+        page_title=LBL_SMART_COPILOT,
         accounts=accounts_list,
         sample_questions=COPILOT_SAMPLE_QUESTIONS,
         parsed_txn=parsed,
@@ -7253,9 +7276,9 @@ def copilot_ask():
         flash('Please enter a question about your finances.', 'warning')
     accounts_list = Account.query.filter_by(user_id=current_user.id).all()
     return render_template(
-        'copilot.html',
+        TPL_COPILOT,
         active_page='copilot',
-        page_title='Smart Copilot',
+        page_title=LBL_SMART_COPILOT,
         accounts=accounts_list,
         sample_questions=COPILOT_SAMPLE_QUESTIONS,
         parsed_txn=None,
@@ -7786,14 +7809,14 @@ def _build_excel_summary_sheet(wb, data):
     ws.title = 'Executive Summary'
     _style_excel_header(ws, ['Metric', 'Value', 'Notes'])
     cib = data['health']['cibil']
-    cib_val = f"{cib['score']} / 900 ({cib['band_label']})" if cib['has_data'] else 'No Data Yet'
+    cib_val = f"{cib['score']} / 900 ({cib['band_label']})" if cib['has_data'] else LBL_NO_DATA_YET
     ov = data['health']['overall']
     rows = [
         ('Account Holder', sanitize_csv_cell(data['user'].business_name or data['user'].fullname), data['user'].role_title),
         ('Report Period', data['scope']['period_label'], f"Generated on {data['generated_on']}"),
         ('Currency', f"{data['curr_code']} ({data['curr_sym']})", 'All figures in account currency'),
-        ('Total Income', data['total_income'], 'Transfers excluded'),
-        ('Total Expenses', data['total_expense'], 'Transfers excluded'),
+        ('Total Income', data['total_income'], NOTE_TRANSFERS_EXCLUDED),
+        ('Total Expenses', data['total_expense'], NOTE_TRANSFERS_EXCLUDED),
         ('Net Savings / Profit', data['net_savings'], 'Income minus expenses'),
         ('Savings Rate (%)', data['savings_rate'], 'Net savings divided by total income'),
         ('Essential / Operating Expenses', data['essential'], 'Fixed & core needs'),
@@ -7982,8 +8005,8 @@ def _append_pdf_header_and_summary(story, data, styles):
 
     kpi_rows = [
         ['Financial Summary Metric', 'Amount / Value', 'Notes'],
-        ['Total Income', fmt_m(data['total_income']), 'Transfers excluded'],
-        ['Total Expenses', fmt_m(data['total_expense']), 'Transfers excluded'],
+        ['Total Income', fmt_m(data['total_income']), NOTE_TRANSFERS_EXCLUDED],
+        ['Total Expenses', fmt_m(data['total_expense']), NOTE_TRANSFERS_EXCLUDED],
         ['Net Savings / Profit', fmt_m(data['net_savings']), f"{data['savings_rate']}% savings rate"],
         ['Essential / Operating Outflows', fmt_m(data['essential']), 'Core fixed & need categories'],
         ['Discretionary / Lifestyle Outflows', fmt_m(data['discretionary']), 'Variable lifestyle spending'],
@@ -8001,7 +8024,7 @@ def _append_pdf_health_and_budgets(story, data, styles):
 
     ov = data['health']['overall']
     cib = data['health']['cibil']
-    cib_str = f"{cib['score']} / 900 ({cib['band_label']})" if cib['has_data'] else 'No Data Yet'
+    cib_str = f"{cib['score']} / 900 ({cib['band_label']})" if cib['has_data'] else LBL_NO_DATA_YET
 
     story.append(Paragraph(
         f"<b>Financial Health &amp; CIBIL Snapshot</b> — Overall: {ov['score']}/100 (Grade {_xml_escape_pdf(ov['grade'])}) | CIBIL: {_xml_escape_pdf(cib_str)}",
@@ -8041,7 +8064,7 @@ def _append_pdf_wealth_and_goals(story, data, styles):
         f"<b>Portfolio &amp; Savings Goals Summary</b> — Portfolio: {_xml_escape_pdf(fmt_m(data['port_val']))} ({data['port_pct']:+.2f}%) | Outstanding Debt: {_xml_escape_pdf(fmt_m(data['total_debt']))}",
         styles['Heading3']
     ))
-    inv_rows = [['Holding', 'Type', 'Invested', 'Current Value', 'Return']]
+    inv_rows = [['Holding', 'Type', 'Invested', LBL_CURRENT_VALUE, 'Return']]
     for inv in data['investments'][:8]:
         inv_rows.append([inv.asset_name[:32], inv.asset_type, fmt_m(inv.invested_value), fmt_m(inv.current_value), f"{inv.return_pct:+.1f}%"])
     if len(inv_rows) == 1:
@@ -8173,13 +8196,28 @@ def _build_quick_spend_presets(currency_code):
     else:
         amounts = (5.0, 15.0, 4.0, 12.0, 40.0, 25.0)
     return [
-        {'label': 'Coffee', 'title': 'Coffee & Cafe', 'category': 'Cafe & Coffee', 'amount': amounts[0], 'mode': 'UPI'},
-        {'label': 'Lunch', 'title': 'Quick Lunch', 'category': 'Food & Dining', 'amount': amounts[1], 'mode': 'UPI'},
-        {'label': 'Snacks', 'title': 'Snacks & Tea', 'category': 'Snacks & Street Food', 'amount': amounts[2], 'mode': 'UPI'},
-        {'label': 'Auto/Cab', 'title': 'Auto / Cab Ride', 'category': 'Local Commute & Auto', 'amount': amounts[3], 'mode': 'UPI'},
+        {'label': 'Coffee', 'title': 'Coffee & Cafe', 'category': CAT_CAFE_COFFEE, 'amount': amounts[0], 'mode': 'UPI'},
+        {'label': 'Lunch', 'title': 'Quick Lunch', 'category': CAT_FOOD_DINING, 'amount': amounts[1], 'mode': 'UPI'},
+        {'label': 'Snacks', 'title': 'Snacks & Tea', 'category': CAT_SNACKS_STREET, 'amount': amounts[2], 'mode': 'UPI'},
+        {'label': 'Auto/Cab', 'title': 'Auto / Cab Ride', 'category': CAT_LOCAL_COMMUTE, 'amount': amounts[3], 'mode': 'UPI'},
         {'label': 'Shopping', 'title': 'Everyday Shopping', 'category': 'Shopping', 'amount': amounts[4], 'mode': PAY_CREDIT_CARD},
         {'label': 'Groceries', 'title': 'Quick Groceries', 'category': 'Groceries', 'amount': amounts[5], 'mode': 'UPI'},
     ]
+
+
+_ACCOUNT_UNSPECIFIED = object()
+RECEIPT_CURRENCY_MAP = {
+    '₹': 'INR',
+    'rs': 'INR',
+    'rs.': 'INR',
+    'inr': 'INR',
+    '$': 'USD',
+    'usd': 'USD',
+    '€': 'EUR',
+    'eur': 'EUR',
+    '£': 'GBP',
+    'gbp': 'GBP',
+}
 
 
 def _receipt_strip_noise(line):
@@ -8192,15 +8230,16 @@ def _receipt_strip_noise(line):
 
 def _extract_currency_amounts_from_line(cleaned_line):
     found = []
-    for m in re.finditer(r'(?:₹|rs\.?|inr|\$|€|£)\s*(\d[\d,]*(?:\.\d{1,2})?)', cleaned_line, flags=re.I):
-        val = parse_finite_float(m.group(1).replace(',', ''))
+    for m in re.finditer(r'(₹|rs\.?|inr|\$|usd|€|eur|£|gbp)\s*(\d+(?:,\d+)*(?:\.\d{1,2})?)', cleaned_line, flags=re.I):
+        curr_code = RECEIPT_CURRENCY_MAP.get(m.group(1).strip().lower())
+        val = parse_finite_float(m.group(2).replace(',', ''))
         if val is not None and 0.5 <= val <= 10000000.0:
-            found.append(round(val, 2))
+            found.append((round(val, 2), curr_code))
     return found
 
 
 def _extract_plain_amounts_from_line(cleaned_line, decimal_only=False):
-    pattern = r'\b(\d[\d,]*\.\d{2})\b' if decimal_only else r'\b(\d[\d,]*(?:\.\d{1,2})?)\b'
+    pattern = r'\b(\d+(?:,\d+)*\.\d{2})\b' if decimal_only else r'\b(\d+(?:,\d+)*(?:\.\d{1,2})?)\b'
     found = []
     for m in re.finditer(pattern, cleaned_line):
         val = parse_finite_float(m.group(1).replace(',', ''))
@@ -8216,29 +8255,33 @@ def _find_total_keyword_amount(lines):
             if kw not in low or (kw == 'total' and 'sub' in low):
                 continue
             cleaned = _receipt_strip_noise(line)
-            vals = _extract_currency_amounts_from_line(cleaned) or _extract_plain_amounts_from_line(cleaned)
-            if vals:
-                return vals[-1]
-    return None
+            curr_vals = _extract_currency_amounts_from_line(cleaned)
+            if curr_vals:
+                return curr_vals[-1]
+            plain_vals = _extract_plain_amounts_from_line(cleaned)
+            if plain_vals:
+                return plain_vals[-1], None
+    return None, None
 
 
 def _receipt_extract_amount(lines):
-    kw_amount = _find_total_keyword_amount(lines)
+    kw_amount, kw_currency = _find_total_keyword_amount(lines)
     if kw_amount is not None:
-        return kw_amount, True
+        return kw_amount, kw_currency, True
 
     curr_vals = []
     for line in lines:
         curr_vals.extend(_extract_currency_amounts_from_line(_receipt_strip_noise(line)))
     if curr_vals:
-        return max(curr_vals), True
+        best_amt, best_curr = max(curr_vals, key=lambda pair: pair[0])
+        return best_amt, best_curr, False
 
     dec_vals = []
     for line in lines:
         dec_vals.extend(_extract_plain_amounts_from_line(_receipt_strip_noise(line), decimal_only=True))
     if dec_vals:
-        return max(dec_vals), False
-    return None, False
+        return max(dec_vals), None, False
+    return None, None, False
 
 
 def _receipt_extract_merchant(lines, full_text):
@@ -8247,7 +8290,7 @@ def _receipt_extract_merchant(lines, full_text):
         if needle in low:
             return display_name, True
 
-    paid_to_m = re.search(r'\bpaid\s+to\s+([A-Za-z][A-Za-z0-9 &\'-]{1,40})', full_text, flags=re.I)
+    paid_to_m = re.search(r'\bpaid\s+to\s+([a-z][a-z0-9 &\'-]{1,40})', full_text, flags=re.I)
     if paid_to_m:
         cand = re.sub(r'\b(?:via|using|on|at|rs|inr|upi)\b.*$', '', paid_to_m.group(1), flags=re.I).strip()
         if len(cand) >= 2:
@@ -8317,6 +8360,8 @@ def parse_receipt_text(ocr_text, user=None):
     if not lines:
         return {
             'amount': None,
+            'currency': None,
+            'currency_mismatch': False,
             'title': 'Receipt Purchase',
             'category': 'Other',
             'payment_mode': 'UPI',
@@ -8324,21 +8369,26 @@ def parse_receipt_text(ocr_text, user=None):
             'confidence': 'low',
         }
 
-    amount, is_strong_amount = _receipt_extract_amount(lines)
+    amount, detected_currency, is_strong_amount = _receipt_extract_amount(lines)
     title, matched_merchant = _receipt_extract_merchant(lines, raw)
     category = _receipt_extract_category(raw, user)
     payment_mode = _receipt_extract_payment_mode(raw.lower())
     date_val = _receipt_extract_date(raw)
 
+    user_currency = (user.currency or 'INR').upper() if user is not None else None
+    currency_mismatch = bool(detected_currency and user_currency and detected_currency != user_currency)
+
     if amount is None or amount <= 0:
         confidence = 'low'
-    elif is_strong_amount and (matched_merchant or category != 'Other'):
+    elif is_strong_amount and (matched_merchant or category != 'Other') and not currency_mismatch:
         confidence = 'high'
     else:
         confidence = 'medium'
 
     return {
         'amount': amount,
+        'currency': detected_currency,
+        'currency_mismatch': currency_mismatch,
         'title': title,
         'category': category,
         'payment_mode': payment_mode,
@@ -8412,89 +8462,180 @@ def _sync_or_autocreate_quick_budget(user, category, amount, flash_alerts=False)
     }
 
 
-def _resolve_quick_expense_account(user, account_id, amount):
-    target_acc_id = account_id if account_id is not None else user.default_quick_account_id
+def _parse_quick_account_param(mapping, key='account_id'):
+    if key not in mapping or mapping.get(key) is None:
+        return _ACCOUNT_UNSPECIFIED
+    raw = str(mapping.get(key)).strip()
+    if raw == '':
+        return None
+    return _parse_optional_int(raw)
+
+
+def _resolve_quick_expense_account(user, account_id):
+    target_acc_id = user.default_quick_account_id if account_id is _ACCOUNT_UNSPECIFIED else account_id
     if not target_acc_id:
-        return None, None
-    linked_acc = Account.query.filter_by(id=target_acc_id, user_id=user.id).first()
+        return None
+    return Account.query.filter_by(id=target_acc_id, user_id=user.id).first()
+
+
+def _deduct_quick_account_atomic(user_id, linked_acc, amount):
     if not linked_acc:
         return None, None
-    if linked_acc.account_type != PAY_CREDIT_CARD and round(linked_acc.balance - amount, 2) < 0.0:
-        return None, f'Insufficient balance in {linked_acc.name} — saved expense without deducting account balance.'
-    return linked_acc, None
-
-
-def _commit_quick_expense(user, parsed_data, account_id=None, flash_alerts=False):
-    amount = parse_finite_float(parsed_data.get('amount'))
-    if amount is None or amount <= 0:
-        return {'saved': False, 'error': 'Expense amount must be greater than zero.'}
-
-    amount = round(amount, 2)
-    title = (parsed_data.get('title') or '').strip()[:150] or 'Quick Expense'
-    category = (parsed_data.get('category') or '').strip()[:80] or 'Other'
-    payment_mode = (parsed_data.get('payment_mode') or 'UPI').strip()[:50] or 'UPI'
-    raw_date = (parsed_data.get('date') or '').strip()
-    date_val = raw_date if validate_iso_date(raw_date) else datetime.now().strftime('%Y-%m-%d')
-    notes = (parsed_data.get('notes') or 'Logged via Quick Capture').strip()[:250]
-
-    linked_acc, account_warning = _resolve_quick_expense_account(user, account_id, amount)
-    txn = Transaction(
-        user_id=user.id,
-        account_id=linked_acc.id if linked_acc else None,
-        title=title,
-        category=category,
-        amount=amount,
-        txn_type='expense',
-        payment_mode=payment_mode,
-        date=date_val,
-        status='Completed',
-        notes=notes
+    query = db.session.query(Account).filter(
+        Account.id == linked_acc.id,
+        Account.user_id == user_id
     )
-    db.session.add(txn)
-    if linked_acc:
-        linked_acc.balance = round(linked_acc.balance - amount, 2)
-    db.session.flush()
+    if linked_acc.account_type != PAY_CREDIT_CARD:
+        query = query.filter(Account.balance >= amount)
+    updated = query.update(
+        {Account.balance: func.round(Account.balance - amount, 2)},
+        synchronize_session=False
+    )
+    if updated == 0:
+        return None, f'Insufficient balance in {linked_acc.name} — saved expense without deducting account balance.'
+    db.session.expire(linked_acc)
+    return linked_acc.id, None
 
-    budget_info = _sync_or_autocreate_quick_budget(user, category, amount, flash_alerts=flash_alerts)
-    db.session.commit()
 
+def _build_quick_commit_response(user, txn, budget_info, account_warning, is_public, duplicate_retry=False):
+    txn_dict = {
+        'id': txn.id,
+        'title': txn.title,
+        'category': txn.category,
+        'amount': txn.amount,
+        'formatted_amount': _format_money_for_user(txn.amount, user),
+        'payment_mode': txn.payment_mode,
+        'date': txn.date,
+    }
+    if is_public:
+        return {
+            'saved': True,
+            'duplicate_retry': duplicate_retry,
+            'confirmation': 'Expense recorded to your ledger.',
+            'transaction': txn_dict,
+        }
     return {
         'saved': True,
+        'duplicate_retry': duplicate_retry,
         'account_warning': account_warning,
-        'transaction': {
-            'id': txn.id,
-            'title': txn.title,
-            'category': txn.category,
-            'amount': txn.amount,
-            'formatted_amount': _format_money_for_user(txn.amount, user),
-            'payment_mode': txn.payment_mode,
-            'date': txn.date,
-        },
+        'transaction': txn_dict,
         'budget': budget_info,
     }
 
 
-def _handle_receipt_scan_request(user, flash_alerts=False):
+def _build_idempotency_key(user_id, capture_id):
+    cleaned = (capture_id or '').strip()
+    if not cleaned:
+        return None
+    safe_part = re.sub(r'[^A-Za-z0-9_-]+', '', cleaned)[:64]
+    return f'u{user_id}:{safe_part}' if safe_part else None
+
+
+def _lookup_idempotent_txn(user_id, idem_key):
+    if not idem_key:
+        return None
+    return Transaction.query.filter_by(user_id=user_id, idempotency_key=idem_key).first()
+
+
+def _normalize_quick_expense_fields(parsed_data):
+    raw_date = (parsed_data.get('date') or '').strip()
+    date_val = raw_date if validate_iso_date(raw_date) else datetime.now().strftime('%Y-%m-%d')
+    return {
+        'title': (parsed_data.get('title') or '').strip()[:150] or 'Quick Expense',
+        'category': (parsed_data.get('category') or '').strip()[:80] or 'Other',
+        'payment_mode': (parsed_data.get('payment_mode') or 'UPI').strip()[:50] or 'UPI',
+        'date': date_val,
+        'notes': (parsed_data.get('notes') or 'Logged via Quick Capture').strip()[:250],
+    }
+
+
+def _commit_quick_expense(
+    user,
+    parsed_data,
+    account_id=_ACCOUNT_UNSPECIFIED,
+    flash_alerts=False,
+    is_public=False,
+    capture_id=None
+):
+    amount = parse_finite_float(parsed_data.get('amount'))
+    if amount is None or amount <= 0:
+        return {'saved': False, 'error': 'Expense amount must be greater than zero.'}
+
+    idem_key = _build_idempotency_key(user.id, capture_id)
+    existing = _lookup_idempotent_txn(user.id, idem_key)
+    if existing:
+        return _build_quick_commit_response(user, existing, None, None, is_public, duplicate_retry=True)
+
+    amount = round(amount, 2)
+    fields = _normalize_quick_expense_fields(parsed_data)
+    linked_acc = _resolve_quick_expense_account(user, account_id)
+    applied_acc_id, account_warning = _deduct_quick_account_atomic(user.id, linked_acc, amount)
+
+    txn = Transaction(
+        user_id=user.id,
+        account_id=applied_acc_id,
+        idempotency_key=idem_key,
+        title=fields['title'],
+        category=fields['category'],
+        amount=amount,
+        txn_type='expense',
+        payment_mode=fields['payment_mode'],
+        date=fields['date'],
+        status='Completed',
+        notes=fields['notes']
+    )
+    try:
+        db.session.add(txn)
+        db.session.flush()
+        budget_info = _sync_or_autocreate_quick_budget(
+            user, fields['category'], amount, flash_alerts=(flash_alerts and not is_public)
+        )
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        existing = _lookup_idempotent_txn(user.id, idem_key)
+        if existing:
+            return _build_quick_commit_response(user, existing, None, None, is_public, duplicate_retry=True)
+        return {'saved': False, 'error': 'Unable to save expense due to a concurrent update.'}
+
+    return _build_quick_commit_response(user, txn, budget_info, account_warning, is_public)
+
+
+def _build_scan_review_reason(parsed, user):
+    if parsed.get('currency_mismatch'):
+        return (
+            f"Receipt currency ({parsed.get('currency')}) differs from your account currency "
+            f"({user.currency or 'INR'}) — please review and confirm the amount before saving."
+        )
+    if parsed['confidence'] == 'low':
+        return 'Could not detect a clear total amount — please review or enter manually.'
+    return 'Please review the scanned fields and tap Save Expense.'
+
+
+def _handle_receipt_scan_request(user, flash_alerts=False, is_public=False, allow_account_override=True):
     payload = request.get_json(silent=True) if request.is_json else request.form
     payload = payload or {}
     ocr_text = (payload.get('ocr_text') or '').strip()
-    auto_raw = payload.get('auto_save', True)
+    auto_raw = payload.get('auto_save', False)
     auto_save = auto_raw if isinstance(auto_raw, bool) else str(auto_raw).strip().lower() in ('1', 'true', 'yes', 'on')
-    acc_override = _parse_optional_int(str(payload.get('account_id') or '').strip())
+    capture_id = (payload.get('capture_id') or '').strip()
+    acc_choice = _parse_quick_account_param(payload) if allow_account_override else _ACCOUNT_UNSPECIFIED
 
     parsed = parse_receipt_text(ocr_text, user)
     if parsed['confidence'] == 'high' and auto_save:
         parsed['notes'] = 'Auto-logged from Receipt / Bill Photo Scan'
-        res = _commit_quick_expense(user, parsed, account_id=acc_override, flash_alerts=flash_alerts)
+        res = _commit_quick_expense(
+            user,
+            parsed,
+            account_id=acc_choice,
+            flash_alerts=flash_alerts,
+            is_public=is_public,
+            capture_id=capture_id
+        )
         res['parsed'] = parsed
         return jsonify(res), 200
 
-    reason = (
-        'Could not detect a clear total amount — please review or enter manually.'
-        if parsed['confidence'] == 'low'
-        else 'Please review the scanned fields and tap Save Expense.'
-    )
-    return jsonify({'saved': False, 'parsed': parsed, 'reason': reason}), 200
+    return jsonify({'saved': False, 'parsed': parsed, 'reason': _build_scan_review_reason(parsed, user)}), 200
 
 
 @app.route('/quick-add')
@@ -8516,7 +8657,7 @@ def quick_add_page():
 @app.route('/quick-add/save', methods=['POST'])
 @login_required
 def quick_add_save():
-    acc_id = _parse_optional_int(request.form.get('account_id', '').strip())
+    acc_choice = _parse_quick_account_param(request.form)
     parsed = {
         'title': request.form.get('title', '').strip(),
         'category': request.form.get('category', '').strip(),
@@ -8525,7 +8666,7 @@ def quick_add_save():
         'date': request.form.get('date', datetime.now().strftime('%Y-%m-%d')).strip(),
         'notes': request.form.get('notes', 'Logged via Quick Add').strip(),
     }
-    res = _commit_quick_expense(current_user, parsed, account_id=acc_id, flash_alerts=True)
+    res = _commit_quick_expense(current_user, parsed, account_id=acc_choice, flash_alerts=True, is_public=False)
     if not res.get('saved'):
         flash(res.get('error') or 'Unable to save quick expense.', 'danger')
     else:
@@ -8546,13 +8687,13 @@ def quick_add_save():
 @app.route('/scan-receipt', methods=['POST'])
 @login_required
 def scan_receipt():
-    return _handle_receipt_scan_request(current_user, flash_alerts=False)
+    return _handle_receipt_scan_request(current_user, flash_alerts=False, is_public=False, allow_account_override=True)
 
 
 def _render_public_quick_page(token_user, token, result=None, error_msg=None):
     code = token_user.currency or 'INR'
     sym = CURRENCIES.get(code, {'symbol': code})['symbol']
-    categories = _build_expense_category_options(token_user)
+    categories = list(DEFAULT_EXPENSE_CATEGORIES)
     presets = _build_quick_spend_presets(code)
     return render_template(
         'quick_capture_public.html',
@@ -8574,7 +8715,7 @@ def _render_public_quick_page(token_user, token, result=None, error_msg=None):
 def quick_capture_public_page(token):
     token_user = _lookup_quick_token_user(token)
     if not token_user:
-        return ('Not Found', 404)
+        return (HTTP_NOT_FOUND, 404)
     return _render_public_quick_page(token_user, token)
 
 
@@ -8582,7 +8723,7 @@ def quick_capture_public_page(token):
 def quick_capture_public_add(token):
     token_user = _lookup_quick_token_user(token)
     if not token_user:
-        return ('Not Found', 404)
+        return (HTTP_NOT_FOUND, 404)
     if _is_quick_capture_rate_limited(request.remote_addr or 'local', token):
         return ('Too Many Requests', 429)
 
@@ -8594,7 +8735,15 @@ def quick_capture_public_add(token):
         'date': request.form.get('date', datetime.now().strftime('%Y-%m-%d')).strip(),
         'notes': request.form.get('notes', 'Logged via Quick Capture Link').strip(),
     }
-    res = _commit_quick_expense(token_user, parsed, account_id=None, flash_alerts=False)
+    capture_id = request.form.get('capture_id', '').strip()
+    res = _commit_quick_expense(
+        token_user,
+        parsed,
+        account_id=_ACCOUNT_UNSPECIFIED,
+        flash_alerts=False,
+        is_public=True,
+        capture_id=capture_id
+    )
     if not res.get('saved'):
         return _render_public_quick_page(token_user, token, result=None, error_msg=res.get('error')), 400
     return _render_public_quick_page(token_user, token, result=res, error_msg=None), 200
@@ -8604,10 +8753,10 @@ def quick_capture_public_add(token):
 def quick_capture_public_scan(token):
     token_user = _lookup_quick_token_user(token)
     if not token_user:
-        return jsonify({'saved': False, 'error': 'Not Found'}), 404
+        return jsonify({'saved': False, 'error': HTTP_NOT_FOUND}), 404
     if _is_quick_capture_rate_limited(request.remote_addr or 'local', token):
         return jsonify({'saved': False, 'error': 'Rate limit exceeded. Please wait a minute.'}), 429
-    return _handle_receipt_scan_request(token_user, flash_alerts=False)
+    return _handle_receipt_scan_request(token_user, flash_alerts=False, is_public=True, allow_account_override=False)
 
 
 def _bootstrap_app_database():

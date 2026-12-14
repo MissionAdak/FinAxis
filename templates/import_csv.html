@@ -173,11 +173,11 @@
 <script>
   function toggleAllImportRows(selectNewOnly) {
     var boxes = document.querySelectorAll('.import-row-chk');
-    for (var i = 0; i < boxes.length; i++) {
+    for (var box of boxes) {
       if (selectNewOnly) {
-        boxes[i].checked = boxes[i].dataset.dup !== '1';
+        box.checked = box.dataset.dup !== '1';
       } else {
-        boxes[i].checked = false;
+        box.checked = false;
       }
     }
   }

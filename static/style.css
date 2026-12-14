@@ -6974,6 +6974,7 @@ a:hover {
   flex: 1;
 }
 .scan-result-banner {
+  display: block;
   margin-top: 14px;
   padding: 14px 16px;
   border-radius: 12px;

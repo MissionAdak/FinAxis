@@ -55,11 +55,12 @@
       </div>
     </div>
 
-    <div id="scan-result-banner" class="scan-result-banner" style="display:none;" role="status"></div>
+    <output id="scan-result-banner" class="scan-result-banner" style="display:none;"></output>
 
     <details class="receipt-fallback-details">
       <summary class="receipt-fallback-summary">Offline or blurry photo? Paste receipt / UPI SMS text instead</summary>
       <div class="m4-form-stack" style="margin-top:10px;">
+        <label for="manual-ocr-text" class="field-label">Paste receipt or UPI SMS text</label>
         <textarea id="manual-ocr-text" rows="3" class="field-textarea" placeholder="e.g. Starbucks Coffee&#10;Grand Total Rs. 340.00&#10;Paid via Google Pay UPI"></textarea>
         <div>
           <button type="button" class="btn-secondary" onclick="scanPastedReceiptText()">Parse &amp; Auto-Fill / Save</button>
@@ -168,8 +169,36 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+<script
+  src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"
+  integrity="sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F"
+  crossorigin="anonymous"
+  defer
+></script>
 <script>
+  var quickScanInFlight = false;
+  var lastFailedPasteText = '';
+  var lastFailedPasteCaptureId = '';
+  var quickCaptureSeq = 0;
+
+  function generateCaptureId() {
+    if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+      return globalThis.crypto.randomUUID();
+    }
+    quickCaptureSeq += 1;
+    return 'cap-' + Date.now() + '-' + quickCaptureSeq;
+  }
+
+  function snapshotQuickScanOptions(captureId) {
+    var autoEl = document.getElementById('scan-auto-save');
+    var accEl = document.getElementById('qa-account');
+    return {
+      autoSave: autoEl ? Boolean(autoEl.checked) : false,
+      accountId: accEl ? accEl.value : '',
+      captureId: captureId || generateCaptureId()
+    };
+  }
+
   function applyQuickSpendPreset(btn) {
     if (!btn) return;
     var titleEl = document.getElementById('qa-title');
@@ -188,9 +217,9 @@
 
   function selectOrAppendOption(sel, val) {
     if (!sel || !val) return;
-    for (var i = 0; i < sel.options.length; i++) {
-      if (sel.options[i].value.toLowerCase() === val.toLowerCase()) {
-        sel.selectedIndex = i;
+    for (var existingOpt of sel.options) {
+      if (existingOpt.value.toLowerCase() === val.toLowerCase()) {
+        existingOpt.selected = true;
         return;
       }
     }
@@ -224,10 +253,20 @@
     var modeEl = document.getElementById('qa-mode');
     var dateEl = document.getElementById('qa-date');
     if (titleEl && p.title) titleEl.value = p.title;
-    if (amtEl && p.amount) amtEl.value = p.amount;
+    if (amtEl) amtEl.value = (p.amount !== null && p.amount !== undefined && p.amount !== '') ? String(p.amount) : '';
     if (catEl && p.category) selectOrAppendOption(catEl, p.category);
     if (modeEl && p.payment_mode) selectOrAppendOption(modeEl, p.payment_mode);
     if (dateEl && p.date) dateEl.value = p.date;
+  }
+
+  function buildScanBudgetHtml(b) {
+    if (!b) return '';
+    var w = Math.min(100, Number(b.percentage) || 0);
+    var autoTag = b.auto_created ? ' <span class="badge-auto-cat">New Monthly Budget Created</span>' : '';
+    return '<div class="scan-budget-box">' +
+      '<div class="scan-budget-row"><strong>' + escapeScanHtml(b.name) + ' Budget</strong>' + autoTag +
+      ' <span class="font-mono">' + b.percentage + '% (' + escapeScanHtml(b.status) + ')</span></div>' +
+      '<div class="budget-bar-track"><div class="budget-bar-fill fill-blue" style="width:' + w + '%;"></div></div></div>';
   }
 
   function renderScanResultBanner(data) {
@@ -237,16 +276,7 @@
 
     if (data && data.saved && data.transaction) {
       var tx = data.transaction;
-      var budHtml = '';
-      if (data.budget) {
-        var b = data.budget;
-        var w = Math.min(100, Number(b.percentage) || 0);
-        var autoTag = b.auto_created ? ' <span class="badge-auto-cat">New Monthly Budget Created</span>' : '';
-        budHtml = '<div class="scan-budget-box">' +
-          '<div class="scan-budget-row"><strong>' + escapeScanHtml(b.name) + ' Budget</strong>' + autoTag +
-          ' <span class="font-mono">' + b.percentage + '% (' + escapeScanHtml(b.status) + ')</span></div>' +
-          '<div class="budget-bar-track"><div class="budget-bar-fill fill-blue" style="width:' + w + '%;"></div></div></div>';
-      }
+      var budHtml = buildScanBudgetHtml(data.budget);
       box.className = 'scan-result-banner scan-banner-success';
       box.innerHTML = '<div><strong>&#10003; Auto-Saved Expense:</strong> ' + escapeScanHtml(tx.title) +
         ' &mdash; <strong class="font-mono">' + escapeScanHtml(tx.formatted_amount) + '</strong> under <strong>' +
@@ -257,37 +287,47 @@
     if (data && data.parsed) {
       fillQuickFormFromParsed(data.parsed);
     }
+    var reason = (data && (data.reason || data.error)) || 'Please check the pre-filled form below and tap Save Expense.';
     box.className = 'scan-result-banner scan-banner-info';
-    box.innerHTML = '<strong>Review Needed:</strong> ' + escapeScanHtml((data && (data.reason || data.error)) || 'Please check the pre-filled form below and tap Save Expense.');
+    box.innerHTML = '<strong>Review Needed:</strong> ' + escapeScanHtml(reason);
   }
 
-  function submitOcrTextToServer(ocrText) {
+  function submitOcrTextToServer(ocrText, scanOpts, sourcePasteText) {
     var root = document.getElementById('quick-capture-root');
-    if (!root) return;
+    if (!root || quickScanInFlight) return;
     var scanUrl = root.dataset.scanUrl;
     var csrf = root.dataset.csrf || '';
-    var autoEl = document.getElementById('scan-auto-save');
-    var accEl = document.getElementById('qa-account');
-    var autoSave = autoEl ? autoEl.checked : true;
-    var accountId = accEl ? accEl.value : '';
+    var opts = scanOpts || snapshotQuickScanOptions();
 
+    quickScanInFlight = true;
     setOcrProgress(92, 'Extracting merchant, total & category...');
     fetch(scanUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
       body: JSON.stringify({
         ocr_text: ocrText,
-        auto_save: autoSave,
-        account_id: accountId,
+        auto_save: opts.autoSave,
+        account_id: opts.accountId,
+        capture_id: opts.captureId,
         csrf_token: csrf
       })
     })
       .then(function(r) { return r.json(); })
       .then(function(data) {
+        quickScanInFlight = false;
+        if (sourcePasteText) {
+          lastFailedPasteText = '';
+          lastFailedPasteCaptureId = '';
+        }
         setOcrProgress(100, data.saved ? 'Expense saved automatically!' : 'Pre-filled form below for review.');
         renderScanResultBanner(data);
       })
       .catch(function() {
+        quickScanInFlight = false;
+        if (sourcePasteText) {
+          lastFailedPasteText = sourcePasteText;
+          lastFailedPasteCaptureId = opts.captureId;
+        }
         setOcrProgress(0, 'Unable to reach FinAxis server. Use the form below.');
       });
   }
@@ -295,6 +335,7 @@
   function handleReceiptPhotoSelect(input) {
     if (!input || !input.files || !input.files[0]) return;
     var file = input.files[0];
+    var scanOpts = snapshotQuickScanOptions();
     var wrap = document.getElementById('receipt-preview-wrap');
     var img = document.getElementById('receipt-preview-img');
     if (wrap) wrap.style.display = 'flex';
@@ -316,7 +357,7 @@
     })
       .then(function(res) {
         var text = (res && res.data && res.data.text) ? res.data.text : '';
-        submitOcrTextToServer(text);
+        submitOcrTextToServer(text, scanOpts, '');
       })
       .catch(function() {
         setOcrProgress(0, 'Could not read image — try pasting text or entering manually.');
@@ -327,10 +368,12 @@
   function scanPastedReceiptText() {
     var box = document.getElementById('manual-ocr-text');
     var text = box ? box.value.trim() : '';
-    if (!text) return;
+    if (!text || quickScanInFlight) return;
+    var reuseId = (text === lastFailedPasteText && lastFailedPasteCaptureId) ? lastFailedPasteCaptureId : '';
+    var scanOpts = snapshotQuickScanOptions(reuseId);
     var wrap = document.getElementById('receipt-preview-wrap');
     if (wrap) wrap.style.display = 'flex';
-    submitOcrTextToServer(text);
+    submitOcrTextToServer(text, scanOpts, text);
   }
 </script>
 {% endblock %}

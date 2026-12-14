@@ -7,6 +7,7 @@ db = SQLAlchemy()
 
 CASCADE_ALL_DELETE_ORPHAN = 'all, delete-orphan'
 USERS_ID_FK = 'users.id'
+ACCOUNTS_ID_FK = 'accounts.id'
 
 
 class BaseModel(db.Model):
@@ -46,7 +47,7 @@ class User(UserMixin, BaseModel):
     quick_capture_token      = db.Column(db.String(64), unique=True, nullable=True, index=True)
     default_quick_account_id = db.Column(
         db.Integer,
-        db.ForeignKey('accounts.id', use_alter=True, name='fk_users_default_quick_account'),
+        db.ForeignKey(ACCOUNTS_ID_FK, use_alter=True, name='fk_users_default_quick_account'),
         nullable=True
     )
     auto_budget_small_expenses = db.Column(db.Boolean, default=True)
@@ -116,8 +117,9 @@ class Transaction(BaseModel):
 
     id            = db.Column(db.Integer, primary_key=True)
     user_id       = db.Column(db.Integer, db.ForeignKey(USERS_ID_FK), nullable=False)
-    account_id    = db.Column(db.Integer, db.ForeignKey('accounts.id'), nullable=True)
-    to_account_id = db.Column(db.Integer, db.ForeignKey('accounts.id'), nullable=True)
+    account_id      = db.Column(db.Integer, db.ForeignKey(ACCOUNTS_ID_FK), nullable=True)
+    to_account_id   = db.Column(db.Integer, db.ForeignKey(ACCOUNTS_ID_FK), nullable=True)
+    idempotency_key = db.Column(db.String(80), unique=True, nullable=True, index=True)
     title         = db.Column(db.String(150), nullable=False)
     category     = db.Column(db.String(80), nullable=False)
     amount       = db.Column(db.Float, nullable=False)
@@ -412,7 +414,7 @@ class RecurringBill(BaseModel):
     category       = db.Column(db.String(80), nullable=False)
     amount         = db.Column(db.Float, nullable=False)
     payment_mode   = db.Column(db.String(50), default='UPI')
-    account_id     = db.Column(db.Integer, db.ForeignKey('accounts.id'), nullable=True)
+    account_id     = db.Column(db.Integer, db.ForeignKey(ACCOUNTS_ID_FK), nullable=True)
     due_day        = db.Column(db.Integer, nullable=False, default=1)
     frequency      = db.Column(db.String(20), nullable=False, default='Monthly')
     next_due_date  = db.Column(db.String(20), nullable=False)
@@ -459,7 +461,7 @@ class Loan(BaseModel):
     emi_amount        = db.Column(db.Float, nullable=False, default=0.0)
     start_date        = db.Column(db.String(20), nullable=False)
     due_day           = db.Column(db.Integer, nullable=False, default=5)
-    account_id        = db.Column(db.Integer, db.ForeignKey('accounts.id'), nullable=True)
+    account_id        = db.Column(db.Integer, db.ForeignKey(ACCOUNTS_ID_FK), nullable=True)
     notes             = db.Column(db.String(250), nullable=True)
     created_at        = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 

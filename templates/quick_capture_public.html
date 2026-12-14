@@ -27,34 +27,17 @@
     {% endif %}
 
     {% if result and result.saved %}
-      <section class="scan-result-banner scan-banner-success" role="status" style="margin-bottom:16px;">
+      <output class="scan-result-banner scan-banner-success" style="margin-bottom:16px;">
         <div>
           <strong>&#10003; Saved Expense:</strong>
           {{ result.transaction.title }} &mdash;
           <strong class="font-mono">{{ result.transaction.formatted_amount }}</strong>
           under <strong>{{ result.transaction.category }}</strong> ({{ result.transaction.payment_mode }})
         </div>
-        {% if result.account_warning %}
-          <div class="text-xs" style="margin-top:6px;">{{ result.account_warning }}</div>
-        {% endif %}
-        {% if result.budget %}
-          <div class="scan-budget-box">
-            <div class="scan-budget-row">
-              <strong>{{ result.budget.name }} Monthly Budget</strong>
-              {% if result.budget.auto_created %}
-                <span class="badge-auto-cat">New Monthly Budget Created</span>
-              {% endif %}
-              <span class="font-mono">
-                {{ format_user_money(result.budget.spent) }} / {{ format_user_money(result.budget.allocated) }}
-                ({{ result.budget.percentage }}% &bull; {{ result.budget.status }})
-              </span>
-            </div>
-            <div class="budget-bar-track">
-              <div class="budget-bar-fill {% if result.budget.percentage > 100 %}fill-danger{% elif result.budget.percentage >= 80 %}fill-warning{% else %}fill-blue{% endif %}" data-width="{{ [result.budget.percentage, 100]|min }}"></div>
-            </div>
-          </div>
-        {% endif %}
-      </section>
+        <div class="text-xs" style="margin-top:6px;">
+          {{ result.confirmation or 'Expense recorded to your ledger.' }}
+        </div>
+      </output>
     {% endif %}
 
     <!-- 1-Photo Receipt / UPI Scanner -->
@@ -88,11 +71,12 @@
         </div>
       </div>
 
-      <div id="scan-result-banner" class="scan-result-banner" style="display:none;" role="status"></div>
+      <output id="scan-result-banner" class="scan-result-banner" style="display:none;"></output>
 
       <details class="receipt-fallback-details">
         <summary class="receipt-fallback-summary">Paste receipt / UPI SMS text instead</summary>
         <div class="m4-form-stack" style="margin-top:10px;">
+          <label for="manual-ocr-text" class="field-label">Paste receipt or UPI SMS text</label>
           <textarea id="manual-ocr-text" rows="3" class="field-textarea" placeholder="e.g. Paid to Zomato Rs. 420 via Google Pay UPI"></textarea>
           <div>
             <button type="button" class="btn-secondary" onclick="scanPublicPastedText()">Parse &amp; Save</button>
@@ -131,6 +115,7 @@
     <section class="chart-card m4-section-spacer">
       <form method="POST" action="{{ url_for('quick_capture_public_add', token=token) }}" class="m4-form-stack">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="capture_id" id="qa-capture-id" value="" />
         <div class="field-row-grid">
           <div class="field-group">
             <label for="qa-amount" class="field-label">Amount ({{ currency_symbol }}) *</label>
@@ -177,19 +162,46 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+<script
+  src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"
+  integrity="sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F"
+  crossorigin="anonymous"
+  defer
+></script>
 <script>
+  var publicScanInFlight = false;
+  var publicFailedPasteText = '';
+  var publicFailedPasteCaptureId = '';
+  var publicCaptureSeq = 0;
+
+  function generatePublicCaptureId() {
+    if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+      return globalThis.crypto.randomUUID();
+    }
+    publicCaptureSeq += 1;
+    return 'pubcap-' + Date.now() + '-' + publicCaptureSeq;
+  }
+
   document.addEventListener('DOMContentLoaded', function() {
-    document.querySelectorAll('[data-width]').forEach(function(el) {
-      el.style.width = el.dataset.width + '%';
-    });
+    var capInput = document.getElementById('qa-capture-id');
+    if (capInput && !capInput.value) {
+      capInput.value = generatePublicCaptureId();
+    }
   });
+
+  function snapshotPublicScanOptions(captureId) {
+    var autoEl = document.getElementById('scan-auto-save');
+    return {
+      autoSave: autoEl ? Boolean(autoEl.checked) : false,
+      captureId: captureId || generatePublicCaptureId()
+    };
+  }
 
   function selectPubOpt(sel, val) {
     if (!sel || !val) return;
-    for (var i = 0; i < sel.options.length; i++) {
-      if (sel.options[i].value.toLowerCase() === val.toLowerCase()) {
-        sel.selectedIndex = i;
+    for (var existingOpt of sel.options) {
+      if (existingOpt.value.toLowerCase() === val.toLowerCase()) {
+        existingOpt.selected = true;
         return;
       }
     }
@@ -220,54 +232,72 @@
     if (txt) txt.textContent = label;
   }
 
+  function fillPublicFormFromParsed(p) {
+    if (!p) return;
+    var titleEl = document.getElementById('qa-title');
+    var amtEl = document.getElementById('qa-amount');
+    var catEl = document.getElementById('qa-category');
+    var modeEl = document.getElementById('qa-mode');
+    var dateEl = document.getElementById('qa-date');
+    if (titleEl && p.title) titleEl.value = p.title;
+    if (amtEl) amtEl.value = (p.amount !== null && p.amount !== undefined && p.amount !== '') ? String(p.amount) : '';
+    if (catEl && p.category) selectPubOpt(catEl, p.category);
+    if (modeEl && p.payment_mode) selectPubOpt(modeEl, p.payment_mode);
+    if (dateEl && p.date) dateEl.value = p.date;
+  }
+
   function renderPublicScanResult(data) {
     var box = document.getElementById('scan-result-banner');
     if (!box) return;
     box.style.display = 'block';
     if (data && data.saved && data.transaction) {
       var tx = data.transaction;
-      var budHtml = '';
-      if (data.budget) {
-        var b = data.budget;
-        var w = Math.min(100, Number(b.percentage) || 0);
-        budHtml = '<div class="scan-budget-box"><div class="scan-budget-row"><strong>' + escapePubHtml(b.name) +
-          ' Budget</strong><span class="font-mono">' + b.percentage + '% (' + escapePubHtml(b.status) + ')</span></div>' +
-          '<div class="budget-bar-track"><div class="budget-bar-fill fill-blue" style="width:' + w + '%;"></div></div></div>';
-      }
+      var note = escapePubHtml(data.confirmation || 'Expense recorded to your ledger.');
       box.className = 'scan-result-banner scan-banner-success';
       box.innerHTML = '<div><strong>&#10003; Auto-Saved:</strong> ' + escapePubHtml(tx.title) +
-        ' &mdash; <strong class="font-mono">' + escapePubHtml(tx.formatted_amount) + '</strong> (' + escapePubHtml(tx.category) + ')</div>' + budHtml;
+        ' &mdash; <strong class="font-mono">' + escapePubHtml(tx.formatted_amount) + '</strong> (' +
+        escapePubHtml(tx.category) + ')</div><div class="text-xs" style="margin-top:6px;">' + note + '</div>';
       return;
     }
-    if (data && data.parsed) {
-      var p = data.parsed;
-      if (p.title) document.getElementById('qa-title').value = p.title;
-      if (p.amount) document.getElementById('qa-amount').value = p.amount;
-      if (p.category) selectPubOpt(document.getElementById('qa-category'), p.category);
-      if (p.payment_mode) selectPubOpt(document.getElementById('qa-mode'), p.payment_mode);
-      if (p.date) document.getElementById('qa-date').value = p.date;
-    }
+    fillPublicFormFromParsed(data ? data.parsed : null);
+    var reason = (data && (data.reason || data.error)) || 'Check fields below.';
     box.className = 'scan-result-banner scan-banner-info';
-    box.innerHTML = '<strong>Review &amp; Tap Save:</strong> ' + escapePubHtml((data && (data.reason || data.error)) || 'Check fields below.');
+    box.innerHTML = '<strong>Review &amp; Tap Save:</strong> ' + escapePubHtml(reason);
   }
 
-  function sendPublicOcrText(ocrText) {
+  function sendPublicOcrText(ocrText, scanOpts, sourcePasteText) {
     var root = document.getElementById('quick-capture-root');
-    if (!root) return;
+    if (!root || publicScanInFlight) return;
     var csrf = root.dataset.csrf || '';
-    var autoEl = document.getElementById('scan-auto-save');
+    var opts = scanOpts || snapshotPublicScanOptions();
+    publicScanInFlight = true;
     setPubProgress(90, 'Parsing receipt...');
     fetch(root.dataset.scanUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ ocr_text: ocrText, auto_save: autoEl ? autoEl.checked : true, csrf_token: csrf })
+      body: JSON.stringify({
+        ocr_text: ocrText,
+        auto_save: opts.autoSave,
+        capture_id: opts.captureId,
+        csrf_token: csrf
+      })
     })
       .then(function(r) { return r.json(); })
       .then(function(data) {
+        publicScanInFlight = false;
+        if (sourcePasteText) {
+          publicFailedPasteText = '';
+          publicFailedPasteCaptureId = '';
+        }
         setPubProgress(100, data.saved ? 'Saved automatically!' : 'Fields pre-filled below.');
         renderPublicScanResult(data);
       })
       .catch(function() {
+        publicScanInFlight = false;
+        if (sourcePasteText) {
+          publicFailedPasteText = sourcePasteText;
+          publicFailedPasteCaptureId = opts.captureId;
+        }
         setPubProgress(0, 'Network error — use the form below.');
       });
   }
@@ -275,6 +305,7 @@
   function handlePublicReceiptPhoto(input) {
     if (!input || !input.files || !input.files[0]) return;
     var file = input.files[0];
+    var scanOpts = snapshotPublicScanOptions();
     document.getElementById('receipt-preview-wrap').style.display = 'flex';
     document.getElementById('receipt-preview-img').src = URL.createObjectURL(file);
     if (typeof Tesseract === 'undefined') {
@@ -283,15 +314,17 @@
     }
     setPubProgress(15, 'Reading photo...');
     Tesseract.recognize(file, 'eng')
-      .then(function(res) { sendPublicOcrText((res && res.data && res.data.text) || ''); })
+      .then(function(res) { sendPublicOcrText((res && res.data && res.data.text) || '', scanOpts, ''); })
       .catch(function() { setPubProgress(0, 'Blurry photo — enter amount below.'); });
   }
 
   function scanPublicPastedText() {
     var val = (document.getElementById('manual-ocr-text').value || '').trim();
-    if (!val) return;
+    if (!val || publicScanInFlight) return;
+    var reuseId = (val === publicFailedPasteText && publicFailedPasteCaptureId) ? publicFailedPasteCaptureId : '';
+    var scanOpts = snapshotPublicScanOptions(reuseId);
     document.getElementById('receipt-preview-wrap').style.display = 'flex';
-    sendPublicOcrText(val);
+    sendPublicOcrText(val, scanOpts, val);
   }
 </script>
 {% endblock %}

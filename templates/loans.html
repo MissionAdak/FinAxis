@@ -415,8 +415,7 @@
   function applyClientLoanMonth(items, extraMonthly) {
     var monthInt = 0;
     var pool = Math.max(0, extraMonthly);
-    for (var i = 0; i < items.length; i++) {
-      var it = items[i];
+    for (var it of items) {
       if (it.balance <= 0.01) {
         if (extraMonthly > 0) pool += it.emi;
         continue;
@@ -430,10 +429,10 @@
     }
     if (pool > 0.01) {
       var sorted = items.slice().sort(function(a, b) { return b.rate - a.rate; });
-      for (var j = 0; j < sorted.length; j++) {
-        if (sorted[j].balance <= 0.01 || pool <= 0.01) continue;
-        var extra = Math.min(sorted[j].balance, pool);
-        sorted[j].balance = Math.max(0, sorted[j].balance - extra);
+      for (var sItem of sorted) {
+        if (sItem.balance <= 0.01 || pool <= 0.01) continue;
+        var extra = Math.min(sItem.balance, pool);
+        sItem.balance = Math.max(0, sItem.balance - extra);
         pool -= extra;
       }
     }
