@@ -34,12 +34,49 @@
       <button type="button" class="btn-qa btn-qa-expense" onclick="openTransactionModal('expense')">
         + Add Expense
       </button>
+      <a href="{{ url_for('quick_add_page') }}" class="btn-qa btn-qa-scan">
+        &#128247; Snap Receipt / Quick Add
+      </a>
       <button type="button" class="btn-qa btn-qa-income" onclick="openTransactionModal('income')">
         + Add Income
       </button>
       <a href="{{ url_for('goals', new=1) }}" class="btn-qa btn-qa-goal">
         + New Goal
       </a>
+    </div>
+
+    <div class="dash-quick-spend-strip" aria-label="1-Tap Quick Small Expenses">
+      <div class="dash-qs-top">
+        <span class="dash-qs-label">1-Tap Small Spend:</span>
+        <div class="dash-qs-chips">
+          {% for p in quick_spend_presets %}
+            <button
+              type="button"
+              class="dash-qs-chip"
+              data-title="{{ p.title }}"
+              data-category="{{ p.category }}"
+              data-amount="{{ p.amount }}"
+              data-mode="{{ p.mode }}"
+              onclick="openDashQuickChip(this)"
+            >
+              <span>{{ p.label }}</span>
+              <strong class="font-mono">{{ format_money(p.amount) }}</strong>
+            </button>
+          {% endfor %}
+        </div>
+      </div>
+
+      <form method="POST" action="{{ url_for('quick_add_save') }}" id="dash-qs-confirm-form" class="dash-qs-inline-form" style="display:none;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="next" value="{{ url_for('dashboard', period=period) }}" />
+        <input type="hidden" id="dqs-category" name="category" value="Cafe & Coffee" />
+        <input type="hidden" id="dqs-mode" name="payment_mode" value="UPI" />
+        <input type="text" id="dqs-title" name="title" class="field-input dash-qs-input" placeholder="Item" required aria-label="Quick expense title" />
+        <input type="number" step="0.01" min="0.01" id="dqs-amount" name="amount" class="field-input font-mono dash-qs-amt" required aria-label="Quick expense amount" />
+        <span id="dqs-cat-pill" class="tag-category">Cafe &amp; Coffee</span>
+        <button type="submit" class="btn-action-primary btn-sm">Save Now</button>
+        <button type="button" class="btn-secondary btn-sm" onclick="closeDashQuickChip()">Cancel</button>
+      </form>
     </div>
 
     <div class="hero-profile-summary">
@@ -560,5 +597,26 @@
       });
     }
   });
+
+  function openDashQuickChip(btn) {
+    var form = document.getElementById('dash-qs-confirm-form');
+    if (!form || !btn) return;
+    document.getElementById('dqs-title').value = btn.dataset.title || '';
+    document.getElementById('dqs-amount').value = btn.dataset.amount || '';
+    document.getElementById('dqs-category').value = btn.dataset.category || 'Other';
+    document.getElementById('dqs-mode').value = btn.dataset.mode || 'UPI';
+    document.getElementById('dqs-cat-pill').textContent = btn.dataset.category || 'Other';
+    form.style.display = 'flex';
+    var amt = document.getElementById('dqs-amount');
+    if (amt) {
+      amt.focus();
+      amt.select();
+    }
+  }
+
+  function closeDashQuickChip() {
+    var form = document.getElementById('dash-qs-confirm-form');
+    if (form) form.style.display = 'none';
+  }
 </script>
 {% endblock %}

@@ -157,6 +157,85 @@
           <button type="submit" class="btn-primary" style="margin-top: 10px;">Save Profile Changes</button>
         </form>
 
+        <section class="fx-sync-card" aria-label="Quick Capture and Photo Auto-Entry">
+          <div class="fx-sync-header">
+            <div>
+              <h3 class="fx-sync-title">Quick Capture &amp; Photo Auto-Entry</h3>
+              <p class="pane-subtitle" style="margin-bottom:0;">
+                Configure your default account, auto-budgeting for everyday purchases, and your private write-only shortcut link.
+              </p>
+            </div>
+            <a href="{{ url_for('quick_add_page') }}" class="btn-secondary" style="text-decoration:none;">Open Quick Add &rarr;</a>
+          </div>
+
+          <form method="POST" action="{{ url_for('update_quick_capture_settings') }}" class="m4-form-stack" style="margin-top:14px;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <div class="field-group" style="margin-bottom:0;">
+              <label for="set-default-quick-acc" class="field-label">Default Quick-Spend Account (Used for 1-Tap &amp; Photo Scans)</label>
+              <select id="set-default-quick-acc" name="default_quick_account_id" class="field-input">
+                <option value="">None (log to ledger without deducting an account)</option>
+                {% for acc in user_accounts %}
+                  <option value="{{ acc.id }}" {% if user.default_quick_account_id == acc.id %}selected{% endif %}>
+                    {{ acc.name }} ({{ acc.account_type }} &bull; {{ format_money(acc.balance) }})
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <label class="alert-toggle-row" for="pref-auto-budget-small">
+              <div class="alert-toggle-info">
+                <strong>Auto-Create Monthly Budget for New Small-Expense Categories</strong>
+                <span>Automatically start a sensible Monthly budget whenever you log a coffee, snack, commute, or scanned receipt in an unbudgeted category.</span>
+              </div>
+              <span class="toggle-switch">
+                <input type="checkbox" id="pref-auto-budget-small" name="auto_budget_small_expenses" value="1" {% if user.auto_budget_small_expenses is none or user.auto_budget_small_expenses %}checked{% endif %} />
+                <span class="toggle-slider"></span>
+              </span>
+            </label>
+
+            <div>
+              <button type="submit" class="btn-primary btn-auto-width">Save Quick Capture Preferences</button>
+            </div>
+          </form>
+
+          <div class="quick-token-box">
+            <div class="quick-token-top">
+              <strong>Personal No-Login Quick-Add Link (Write-Only)</strong>
+              <span class="kpi-badge {% if quick_capture_url %}badge-success{% else %}badge-info{% endif %}">
+                {% if quick_capture_url %}Active{% else %}Not Generated{% endif %}
+              </span>
+            </div>
+            <p class="text-xs text-muted" style="margin:4px 0 10px;">
+              Bookmark this secret link on your phone home screen to log expenses or snap receipts without signing in. It is strictly write-only (never exposes balances, history, or settings) and can be revoked anytime.
+            </p>
+
+            {% if quick_capture_url %}
+              <div class="quick-token-copy-row">
+                <input type="text" id="quick-capture-url-input" class="field-input font-mono text-sm" value="{{ quick_capture_url }}" readonly aria-label="Personal Quick Capture URL" />
+                <button type="button" class="btn-secondary" onclick="copyQuickCaptureUrl()">Copy Link</button>
+              </div>
+              <div class="toolbar-actions-group" style="margin-top:10px;">
+                <form method="POST" action="{{ url_for('manage_quick_capture_token') }}" style="display:inline;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <input type="hidden" name="action" value="regenerate" />
+                  <button type="submit" class="btn-secondary">Regenerate Link</button>
+                </form>
+                <form method="POST" action="{{ url_for('manage_quick_capture_token') }}" style="display:inline;" onsubmit="return confirm('Revoke your no-login Quick Capture link immediately?');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <input type="hidden" name="action" value="revoke" />
+                  <button type="submit" class="btn-secondary text-danger">Revoke Link</button>
+                </form>
+              </div>
+            {% else %}
+              <form method="POST" action="{{ url_for('manage_quick_capture_token') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <input type="hidden" name="action" value="generate" />
+                <button type="submit" class="btn-action-primary">Generate Personal Quick-Add Link</button>
+              </form>
+            {% endif %}
+          </div>
+        </section>
+
         <section class="fx-sync-card" aria-label="Cached FX Exchange Rates">
           <div class="fx-sync-header">
             <div>
@@ -296,6 +375,15 @@
     document.querySelectorAll('.settings-pane').forEach(function(p) { p.classList.remove('active'); });
     var target = document.getElementById('settings-pane-' + tabName);
     if (target) target.classList.add('active');
+  }
+
+  function copyQuickCaptureUrl() {
+    var inp = document.getElementById('quick-capture-url-input');
+    if (!inp) return;
+    inp.select();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(inp.value).catch(function() { return null; });
+    }
   }
 </script>
 {% endblock %}

@@ -1,0 +1,297 @@
+{% extends "base.html" %}
+
+{% block title %}Quick Expense Capture — FinAxis{% endblock %}
+
+{% block body %}
+<div
+  class="public-quick-page"
+  id="quick-capture-root"
+  data-scan-url="{{ url_for('quick_capture_public_scan', token=token) }}"
+  data-csrf="{{ csrf_token }}"
+  data-currency="{{ currency_symbol }}"
+>
+  <header class="public-quick-header">
+    <div class="brand-logo-wrap">
+      <img src="{{ url_for('static', filename='images/finaxis-icon.png') }}" alt="FinAxis Logo" class="brand-logo-img" />
+      <div class="brand-info">
+        <span class="brand-name">FinAxis Quick Capture</span>
+        <span class="brand-tagline">Write-only expense entry for {{ owner_first_name }} ({{ currency_code }})</span>
+      </div>
+    </div>
+    <span class="kpi-badge badge-success">Write-Only Mode</span>
+  </header>
+
+  <main class="public-quick-main">
+    {% if error_msg %}
+      <div class="alert alert-danger" role="alert">{{ error_msg }}</div>
+    {% endif %}
+
+    {% if result and result.saved %}
+      <section class="scan-result-banner scan-banner-success" role="status" style="margin-bottom:16px;">
+        <div>
+          <strong>&#10003; Saved Expense:</strong>
+          {{ result.transaction.title }} &mdash;
+          <strong class="font-mono">{{ result.transaction.formatted_amount }}</strong>
+          under <strong>{{ result.transaction.category }}</strong> ({{ result.transaction.payment_mode }})
+        </div>
+        {% if result.account_warning %}
+          <div class="text-xs" style="margin-top:6px;">{{ result.account_warning }}</div>
+        {% endif %}
+        {% if result.budget %}
+          <div class="scan-budget-box">
+            <div class="scan-budget-row">
+              <strong>{{ result.budget.name }} Monthly Budget</strong>
+              {% if result.budget.auto_created %}
+                <span class="badge-auto-cat">New Monthly Budget Created</span>
+              {% endif %}
+              <span class="font-mono">
+                {{ format_user_money(result.budget.spent) }} / {{ format_user_money(result.budget.allocated) }}
+                ({{ result.budget.percentage }}% &bull; {{ result.budget.status }})
+              </span>
+            </div>
+            <div class="budget-bar-track">
+              <div class="budget-bar-fill {% if result.budget.percentage > 100 %}fill-danger{% elif result.budget.percentage >= 80 %}fill-warning{% else %}fill-blue{% endif %}" data-width="{{ [result.budget.percentage, 100]|min }}"></div>
+            </div>
+          </div>
+        {% endif %}
+      </section>
+    {% endif %}
+
+    <!-- 1-Photo Receipt / UPI Scanner -->
+    <section class="chart-card receipt-scanner-card">
+      <div class="chart-header">
+        <div>
+          <h2 class="chart-title">Snap Receipt / Bill / UPI Screenshot</h2>
+          <p class="chart-subtitle">100% in-browser OCR &bull; auto-saves when total &amp; merchant are clear</p>
+        </div>
+        <label class="qa-autosave-toggle" for="scan-auto-save">
+          <input type="checkbox" id="scan-auto-save" checked />
+          <span>Auto-save</span>
+        </label>
+      </div>
+
+      <div class="receipt-dropzone">
+        <input type="file" id="receipt-photo-input" accept="image/*" capture="environment" class="sr-only-input" onchange="handlePublicReceiptPhoto(this)" />
+        <label for="receipt-photo-input" class="receipt-dropzone-label">
+          <span class="receipt-cam-icon" aria-hidden="true">&#128247;</span>
+          <strong>Tap to Take Photo or Pick Screenshot</strong>
+          <span class="text-xs text-muted">Coffee bill, store receipt, or UPI payment screen</span>
+        </label>
+        <div id="receipt-preview-wrap" class="receipt-preview-wrap" style="display:none;">
+          <img id="receipt-preview-img" class="receipt-preview-thumb" alt="Receipt preview" src="" />
+          <div class="receipt-progress-col">
+            <div id="ocr-status-text" class="text-sm font-bold">Ready...</div>
+            <div class="mo-meter-track" style="margin-top:6px;">
+              <div id="ocr-progress-bar" class="mo-meter-fill fill-blue" style="width:0%;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="scan-result-banner" class="scan-result-banner" style="display:none;" role="status"></div>
+
+      <details class="receipt-fallback-details">
+        <summary class="receipt-fallback-summary">Paste receipt / UPI SMS text instead</summary>
+        <div class="m4-form-stack" style="margin-top:10px;">
+          <textarea id="manual-ocr-text" rows="3" class="field-textarea" placeholder="e.g. Paid to Zomato Rs. 420 via Google Pay UPI"></textarea>
+          <div>
+            <button type="button" class="btn-secondary" onclick="scanPublicPastedText()">Parse &amp; Save</button>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 1-Tap Chips -->
+    <section class="chart-card m4-section-spacer">
+      <div class="chart-header">
+        <div>
+          <h2 class="chart-title">1-Tap Everyday Presets</h2>
+        </div>
+      </div>
+      <div class="quick-chips-grid">
+        {% for p in presets %}
+          <button
+            type="button"
+            class="quick-spend-chip"
+            data-title="{{ p.title }}"
+            data-category="{{ p.category }}"
+            data-amount="{{ p.amount }}"
+            data-mode="{{ p.mode }}"
+            onclick="applyPublicPreset(this)"
+          >
+            <span class="qchip-label">{{ p.label }}</span>
+            <span class="qchip-meta font-mono">{{ format_user_money(p.amount) }}</span>
+            <span class="qchip-cat">{{ p.category }}</span>
+          </button>
+        {% endfor %}
+      </div>
+    </section>
+
+    <!-- Minimal Expense Form -->
+    <section class="chart-card m4-section-spacer">
+      <form method="POST" action="{{ url_for('quick_capture_public_add', token=token) }}" class="m4-form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="qa-amount" class="field-label">Amount ({{ currency_symbol }}) *</label>
+            <input type="number" step="0.01" min="0.01" id="qa-amount" name="amount" class="field-input font-mono" placeholder="0.00" required />
+          </div>
+          <div class="field-group">
+            <label for="qa-title" class="field-label">Description *</label>
+            <input type="text" id="qa-title" name="title" class="field-input" placeholder="e.g. Coffee, Lunch, Auto" required />
+          </div>
+        </div>
+        <div class="field-row-grid">
+          <div class="field-group">
+            <label for="qa-category" class="field-label">Category *</label>
+            <select id="qa-category" name="category" class="field-input" required>
+              {% for cat in categories %}
+                <option value="{{ cat }}">{{ cat }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="qa-mode" class="field-label">Payment Mode</label>
+            <select id="qa-mode" name="payment_mode" class="field-input">
+              <option value="UPI">UPI</option>
+              <option value="Cash">Cash</option>
+              <option value="Credit Card">Credit Card</option>
+              <option value="Debit Card">Debit Card</option>
+              <option value="Bank Transfer">Bank Transfer</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-group">
+          <label for="qa-date" class="field-label">Date *</label>
+          <input type="date" id="qa-date" name="date" class="field-input font-mono" value="{{ today_str }}" required />
+        </div>
+        <button type="submit" class="btn-action-primary">&#10003; Add Expense Now</button>
+      </form>
+    </section>
+
+    <p class="text-xs text-muted" style="text-align:center; margin-top:16px;">
+      This private shortcut is strictly write-only. Account balances, transaction history, and settings are never exposed here.
+    </p>
+  </main>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+<script>
+  document.addEventListener('DOMContentLoaded', function() {
+    document.querySelectorAll('[data-width]').forEach(function(el) {
+      el.style.width = el.dataset.width + '%';
+    });
+  });
+
+  function selectPubOpt(sel, val) {
+    if (!sel || !val) return;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (sel.options[i].value.toLowerCase() === val.toLowerCase()) {
+        sel.selectedIndex = i;
+        return;
+      }
+    }
+    var opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = val;
+    sel.appendChild(opt);
+    sel.value = val;
+  }
+
+  function applyPublicPreset(btn) {
+    if (!btn) return;
+    document.getElementById('qa-title').value = btn.dataset.title || '';
+    document.getElementById('qa-amount').value = btn.dataset.amount || '';
+    selectPubOpt(document.getElementById('qa-category'), btn.dataset.category || 'Other');
+    selectPubOpt(document.getElementById('qa-mode'), btn.dataset.mode || 'UPI');
+    document.getElementById('qa-amount').focus();
+  }
+
+  function escapePubHtml(str) {
+    return String(str || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  }
+
+  function setPubProgress(pct, label) {
+    var bar = document.getElementById('ocr-progress-bar');
+    var txt = document.getElementById('ocr-status-text');
+    if (bar) bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    if (txt) txt.textContent = label;
+  }
+
+  function renderPublicScanResult(data) {
+    var box = document.getElementById('scan-result-banner');
+    if (!box) return;
+    box.style.display = 'block';
+    if (data && data.saved && data.transaction) {
+      var tx = data.transaction;
+      var budHtml = '';
+      if (data.budget) {
+        var b = data.budget;
+        var w = Math.min(100, Number(b.percentage) || 0);
+        budHtml = '<div class="scan-budget-box"><div class="scan-budget-row"><strong>' + escapePubHtml(b.name) +
+          ' Budget</strong><span class="font-mono">' + b.percentage + '% (' + escapePubHtml(b.status) + ')</span></div>' +
+          '<div class="budget-bar-track"><div class="budget-bar-fill fill-blue" style="width:' + w + '%;"></div></div></div>';
+      }
+      box.className = 'scan-result-banner scan-banner-success';
+      box.innerHTML = '<div><strong>&#10003; Auto-Saved:</strong> ' + escapePubHtml(tx.title) +
+        ' &mdash; <strong class="font-mono">' + escapePubHtml(tx.formatted_amount) + '</strong> (' + escapePubHtml(tx.category) + ')</div>' + budHtml;
+      return;
+    }
+    if (data && data.parsed) {
+      var p = data.parsed;
+      if (p.title) document.getElementById('qa-title').value = p.title;
+      if (p.amount) document.getElementById('qa-amount').value = p.amount;
+      if (p.category) selectPubOpt(document.getElementById('qa-category'), p.category);
+      if (p.payment_mode) selectPubOpt(document.getElementById('qa-mode'), p.payment_mode);
+      if (p.date) document.getElementById('qa-date').value = p.date;
+    }
+    box.className = 'scan-result-banner scan-banner-info';
+    box.innerHTML = '<strong>Review &amp; Tap Save:</strong> ' + escapePubHtml((data && (data.reason || data.error)) || 'Check fields below.');
+  }
+
+  function sendPublicOcrText(ocrText) {
+    var root = document.getElementById('quick-capture-root');
+    if (!root) return;
+    var csrf = root.dataset.csrf || '';
+    var autoEl = document.getElementById('scan-auto-save');
+    setPubProgress(90, 'Parsing receipt...');
+    fetch(root.dataset.scanUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify({ ocr_text: ocrText, auto_save: autoEl ? autoEl.checked : true, csrf_token: csrf })
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        setPubProgress(100, data.saved ? 'Saved automatically!' : 'Fields pre-filled below.');
+        renderPublicScanResult(data);
+      })
+      .catch(function() {
+        setPubProgress(0, 'Network error — use the form below.');
+      });
+  }
+
+  function handlePublicReceiptPhoto(input) {
+    if (!input || !input.files || !input.files[0]) return;
+    var file = input.files[0];
+    document.getElementById('receipt-preview-wrap').style.display = 'flex';
+    document.getElementById('receipt-preview-img').src = URL.createObjectURL(file);
+    if (typeof Tesseract === 'undefined') {
+      setPubProgress(0, 'Offline mode — paste text or fill form below.');
+      return;
+    }
+    setPubProgress(15, 'Reading photo...');
+    Tesseract.recognize(file, 'eng')
+      .then(function(res) { sendPublicOcrText((res && res.data && res.data.text) || ''); })
+      .catch(function() { setPubProgress(0, 'Blurry photo — enter amount below.'); });
+  }
+
+  function scanPublicPastedText() {
+    var val = (document.getElementById('manual-ocr-text').value || '').trim();
+    if (!val) return;
+    document.getElementById('receipt-preview-wrap').style.display = 'flex';
+    sendPublicOcrText(val);
+  }
+</script>
+{% endblock %}

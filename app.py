@@ -70,6 +70,7 @@ PERF_INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_budget_user_period ON budget_categories (user_id, period)",
     "CREATE INDEX IF NOT EXISTS idx_notif_user_read ON notifications (user_id, is_read)",
     "CREATE INDEX IF NOT EXISTS idx_notif_user_dedup ON notifications (user_id, dedup_key)",
+    "CREATE INDEX IF NOT EXISTS idx_users_quick_capture_token ON users (quick_capture_token)",
 )
 
 
@@ -90,11 +91,17 @@ def ensure_schema_migrations():
             ('alert_anomaly_enabled', SQL_BOOL_DEFAULT_1),
             ('alert_goal_enabled', SQL_BOOL_DEFAULT_1),
             ('alert_investment_enabled', SQL_BOOL_DEFAULT_1),
+            ('quick_capture_token', 'VARCHAR(64)'),
+            ('default_quick_account_id', 'INTEGER'),
+            ('auto_budget_small_expenses', SQL_BOOL_DEFAULT_1),
         ]
         if not _migrate_table_columns('users', user_migrations):
             return
         _migrate_table_columns('transactions', [('to_account_id', 'INTEGER')])
-        for pref_col in ('alert_budget_enabled', 'alert_anomaly_enabled', 'alert_goal_enabled', 'alert_investment_enabled'):
+        for pref_col in (
+            'alert_budget_enabled', 'alert_anomaly_enabled', 'alert_goal_enabled',
+            'alert_investment_enabled', 'auto_budget_small_expenses'
+        ):
             db.session.execute(text(f"UPDATE users SET {pref_col} = 1 WHERE {pref_col} IS NULL"))
         db.session.execute(
             text("UPDATE users SET business_name = :new_name WHERE business_name = :old_name"),
@@ -138,9 +145,9 @@ CHART_PALETTE = [
     '#8b5cf6', '#14b8a6', '#f59e0b', '#06b6d4', '#64748b'
 ]
 DEFAULT_EXPENSE_CATEGORIES = [
-    'Food & Dining', 'Groceries', 'Housing & Rent', 'Transportation',
-    'Utilities', 'Shopping', 'Entertainment', 'Healthcare',
-    CAT_SAVINGS_GOALS, 'Other'
+    'Cafe & Coffee', 'Food & Dining', 'Snacks & Street Food', 'Groceries',
+    'Local Commute & Auto', 'Shopping', 'Housing & Rent', 'Transportation',
+    'Utilities', 'Entertainment', 'Healthcare', CAT_SAVINGS_GOALS, 'Other'
 ]
 DEFAULT_INCOME_CATEGORIES = [
     'Salary', 'Freelance / Consulting', 'Business Sales',
@@ -434,16 +441,36 @@ def check_sufficient_balance(account, amount):
     return True, None
 
 
+def _extract_request_csrf_token():
+    token = request.form.get('csrf_token') or request.headers.get('X-CSRF-Token')
+    if token:
+        return token
+    if request.is_json:
+        body = request.get_json(silent=True) or {}
+        if isinstance(body, dict):
+            return body.get('csrf_token')
+    return None
+
+
 @app.before_request
 def csrf_protect():
     ensure_schema_migrations()
     if 'csrf_token' not in session:
         session['csrf_token'] = secrets.token_hex(32)
-    if request.method == 'POST':
-        token = request.form.get('csrf_token') or request.headers.get('X-CSRF-Token')
-        if not token or token != session.get('csrf_token'):
-            flash('Security verification token invalid or expired. Please submit the form again.', 'danger')
-            return redirect(request.referrer or url_for('dashboard'))
+    if request.method != 'POST':
+        return None
+
+    parts = request.path.split('/')
+    if len(parts) >= 3 and parts[1] == 'q' and not _lookup_quick_token_user(parts[2]):
+        return ('Not Found', 404)
+
+    token = _extract_request_csrf_token()
+    if not token or token != session.get('csrf_token'):
+        if request.is_json or request.path.endswith('/scan') or request.path == '/scan-receipt':
+            return jsonify({'saved': False, 'error': 'Security verification token invalid or expired.'}), 403
+        flash('Security verification token invalid or expired. Please submit the form again.', 'danger')
+        return redirect(request.referrer or url_for('dashboard'))
+    return None
 
 
 @app.after_request
@@ -613,6 +640,8 @@ def _should_sync_notifications_now():
 def inject_global_context():
     if 'csrf_token' not in session:
         session['csrf_token'] = secrets.token_hex(32)
+    if request.endpoint in ('quick_capture_public_page', 'quick_capture_public_add', 'quick_capture_public_scan'):
+        return {'csrf_token': session['csrf_token']}
 
     code, symbol = get_user_currency_info()
     theme = current_user.theme if (current_user.is_authenticated and current_user.theme) else 'light'
@@ -1485,6 +1514,7 @@ def dashboard():
         page_title='Dashboard',
         period=period,
         period_label=scope['period_label'],
+        quick_spend_presets=_build_quick_spend_presets(current_user.currency or 'INR'),
         current_month_label=keys['current_month_label'],
         current_year_key=keys['current_year_key'],
         transactions=[t for t in scoped_all if t.txn_type != 'transfer'][:8],
@@ -2539,6 +2569,8 @@ def delete_account(account_id):
         Transaction.query.filter_by(user_id=current_user.id, to_account_id=acc.id).update({'to_account_id': None})
         RecurringBill.query.filter_by(user_id=current_user.id, account_id=acc.id).update({'account_id': None})
         Loan.query.filter_by(user_id=current_user.id, account_id=acc.id).update({'account_id': None})
+        if current_user.default_quick_account_id == acc.id:
+            current_user.default_quick_account_id = None
         db.session.delete(acc)
         db.session.commit()
         flash(f'Account "{acc.name}" removed.', 'info')
@@ -5072,15 +5104,55 @@ def settings():
     if active_tab not in ('appearance', 'profile', 'security', 'alerts'):
         active_tab = 'appearance'
     fx_items, fx_last_updated = _build_settings_fx_context(current_user.currency or 'INR')
+    user_accounts = Account.query.filter_by(user_id=current_user.id).order_by(Account.name.asc()).all()
+    quick_capture_url = (
+        url_for('quick_capture_public_page', token=current_user.quick_capture_token, _external=True)
+        if current_user.quick_capture_token else None
+    )
     return render_template(
         'settings.html',
         active_page='settings',
         page_title='Settings',
         active_tab=active_tab,
         user=current_user,
+        user_accounts=user_accounts,
+        quick_capture_url=quick_capture_url,
         fx_items=fx_items,
         fx_last_updated=fx_last_updated
     )
+
+
+@app.route('/settings/quick-capture', methods=['POST'])
+@login_required
+def update_quick_capture_settings():
+    acc_id = _parse_optional_int(request.form.get('default_quick_account_id', '').strip())
+    if acc_id:
+        acc = Account.query.filter_by(id=acc_id, user_id=current_user.id).first()
+        current_user.default_quick_account_id = acc.id if acc else None
+    else:
+        current_user.default_quick_account_id = None
+    current_user.auto_budget_small_expenses = ('auto_budget_small_expenses' in request.form)
+    db.session.commit()
+    flash('Quick Capture & Auto-Budget preferences saved!', 'success')
+    return redirect(url_for('settings', tab='profile'))
+
+
+@app.route('/settings/quick-token', methods=['POST'])
+@login_required
+def manage_quick_capture_token():
+    action = request.form.get('action', 'generate').strip().lower()
+    if action == 'revoke':
+        current_user.quick_capture_token = None
+        db.session.commit()
+        flash('Your no-login Quick Capture link has been revoked immediately.', 'info')
+        return redirect(url_for('settings', tab='profile'))
+
+    if action in ('generate', 'regenerate'):
+        current_user.quick_capture_token = secrets.token_urlsafe(24)
+        db.session.commit()
+        verb = 'regenerated' if action == 'regenerate' else 'generated'
+        flash(f'Your private write-only Quick Capture link has been {verb}!', 'success')
+    return redirect(url_for('settings', tab='profile'))
 
 
 @app.route('/settings/alerts', methods=['POST'])
@@ -5793,14 +5865,17 @@ CSV_DATE_FORMATS = (
     '%Y/%m/%d', '%d %b %Y', '%d %B %Y', '%b %d, %Y', '%d-%b-%Y'
 )
 CSV_EXPENSE_CATEGORY_RULES = (
-    ('Housing & Rent', ('rent', 'lease', 'landlord', 'apartment', 'mortgage', 'society', 'maintenance')),
+    ('Cafe & Coffee', ('coffee', 'cafe', 'starbucks', 'ccd', 'third wave', 'blue tokai', 'chai', 'tea', 'latte', 'espresso', 'bakery')),
+    ('Snacks & Street Food', ('snack', 'vada pav', 'samosa', 'ice cream', 'juice', 'pastry', 'chips', 'street food')),
+    ('Food & Dining', ('lunch', 'dinner', 'breakfast', 'restaurant', 'zomato', 'swiggy', 'mcdonald', 'domino', 'kfc', 'pizza', 'burger', 'biryani', 'meal', 'dining', 'ubereats', 'doordash', 'food')),
     ('Groceries', ('grocery', 'grocer', 'supermarket', 'mart', 'blinkit', 'zepto', 'instamart', 'bigbasket', 'whole foods', 'trader joe', 'costco', 'walmart', 'dmart')),
-    ('Food & Dining', ('swiggy', 'zomato', 'restaurant', 'cafe', 'coffee', 'starbucks', 'pizza', 'burger', 'dining', 'ubereats', 'doordash', 'bakery', 'food')),
+    ('Local Commute & Auto', ('auto', 'rickshaw', 'uber', 'ola', 'rapido', 'metro', 'bus', 'local train', 'cab', 'parking')),
+    ('Shopping', ('shopping', 'amazon', 'flipkart', 'myntra', 'zara', 'h&m', 'ajio', 'nykaa', 'clothes', 'shoes', 'mall', 'store', 'purchase', 'product', 'ikea', 'apple store', 'target', 'shop', 'clothing', 'apparel', 'electronics')),
+    ('Housing & Rent', ('rent', 'lease', 'landlord', 'apartment', 'mortgage', 'society', 'maintenance')),
     ('Utilities', ('electric', 'electricity', 'water', 'gas', 'broadband', 'fiber', 'internet', 'jio', 'airtel', 'verizon', 'comcast', 'mobile', 'recharge', 'utility', 'power', 'phone bill')),
-    ('Transportation', ('uber', 'ola', 'lyft', 'metro', 'fuel', 'petrol', 'diesel', 'shell', 'parking', 'toll', 'rail', 'train', 'flight', 'airline', 'transit', 'auto', 'cab')),
+    ('Transportation', ('lyft', 'fuel', 'petrol', 'diesel', 'shell', 'toll', 'rail', 'train', 'flight', 'airline', 'transit')),
     ('Healthcare', ('pharmacy', 'hospital', 'clinic', 'doctor', 'apollo', 'medplus', 'cvs', 'walgreens', 'health', 'dental', 'diagnostic', 'medical', 'insurance')),
     ('Entertainment', ('netflix', 'spotify', 'prime', 'hotstar', 'disney', 'cinema', 'movie', 'theatre', 'steam', 'playstation', 'xbox', 'youtube', 'concert', 'gaming')),
-    ('Shopping', ('amazon', 'flipkart', 'myntra', 'zara', 'ikea', 'apple store', 'target', 'mall', 'store', 'shop', 'clothing', 'apparel', 'electronics')),
     (CAT_SAVINGS_GOALS, ('sip', 'mutual fund', 'zerodha', 'groww', 'vanguard', 'fidelity', 'ppf', 'nps', 'savings', 'rd ', 'fd ', 'deposit')),
 )
 CSV_INCOME_CATEGORY_RULES = (
@@ -8006,6 +8081,533 @@ def export_report_pdf():
         mimetype='application/pdf',
         headers={'Content-Disposition': f'attachment; filename={filename}'}
     )
+
+
+# ==========================================================================
+# Small Everyday Expenses, No-Login Quick Capture (/q/<token>) & Receipt OCR
+# ==========================================================================
+
+quick_capture_attempts = {}
+QUICK_RATE_MAX = 20
+QUICK_RATE_WINDOW_SEC = 60
+
+KNOWN_RECEIPT_MERCHANTS = (
+    ('starbucks coffee', 'Starbucks Coffee'),
+    ('starbucks', 'Starbucks'),
+    ('third wave', 'Third Wave Coffee'),
+    ('blue tokai', 'Blue Tokai Coffee'),
+    ('cafe coffee day', 'Cafe Coffee Day'),
+    ('ccd', 'Cafe Coffee Day'),
+    ('zara india', 'Zara India'),
+    ('zara', 'Zara'),
+    ('h&m', 'H&M'),
+    ('amazon', 'Amazon'),
+    ('flipkart', 'Flipkart'),
+    ('myntra', 'Myntra'),
+    ('ajio', 'Ajio'),
+    ('nykaa', 'Nykaa'),
+    ('zomato', 'Zomato'),
+    ('swiggy', 'Swiggy'),
+    ('mcdonald', "McDonald's"),
+    ('domino', "Domino's Pizza"),
+    ('kfc', 'KFC'),
+    ('dmart', 'DMart'),
+    ('blinkit', 'Blinkit'),
+    ('zepto', 'Zepto'),
+    ('instamart', 'Swiggy Instamart'),
+    ('bigbasket', 'BigBasket'),
+    ('uber', 'Uber'),
+    ('ola', 'Ola'),
+    ('rapido', 'Rapido'),
+    ('walmart', 'Walmart'),
+    ('costco', 'Costco'),
+    ('target', 'Target'),
+    ('whole foods', 'Whole Foods'),
+)
+RECEIPT_TOTAL_KEYWORDS = (
+    'grand total', 'net payable', 'total payable', 'amount paid',
+    'paid successfully', 'bill total', 'final total', 'total amount',
+    'paid to', 'total'
+)
+RECEIPT_HEADER_SKIP = (
+    'tax invoice', 'invoice', 'receipt', 'cash memo', 'bill no', 'date',
+    'time', 'gstin', 'gst', 'welcome', 'thank you', 'paid successfully',
+    'payment successful', 'transaction id', 'utr', 'order id'
+)
+RECEIPT_UPI_HINTS = ('gpay', 'google pay', 'phonepe', 'paytm', 'upi', 'utr', 'bhim')
+RECEIPT_CARD_HINTS = ('visa', 'mastercard', 'amex', 'rupay', 'credit card', 'debit card', 'card')
+
+
+def _lookup_quick_token_user(token):
+    cleaned = (token or '').strip()
+    if not cleaned or len(cleaned) < 16:
+        return None
+    return User.query.filter_by(quick_capture_token=cleaned).first()
+
+
+def _is_quick_capture_rate_limited(ip_addr, token):
+    key = f'{ip_addr}:{token}'
+    now_ts = time.time()
+    recent = [ts for ts in quick_capture_attempts.get(key, []) if (now_ts - ts) < QUICK_RATE_WINDOW_SEC]
+    if len(recent) >= QUICK_RATE_MAX:
+        quick_capture_attempts[key] = recent
+        return True
+    recent.append(now_ts)
+    quick_capture_attempts[key] = recent
+    return False
+
+
+def _format_money_for_user(amount, user):
+    val = float(amount or 0.0)
+    code = (user.currency if user and user.currency else 'INR')
+    sym = CURRENCIES.get(code, {'symbol': code})['symbol']
+    return f'-{sym}{abs(val):,.2f}' if val < 0 else f'{sym}{abs(val):,.2f}'
+
+
+def _build_quick_spend_presets(currency_code):
+    code = (currency_code or 'INR').upper()
+    if code == 'INR':
+        amounts = (150.0, 250.0, 80.0, 120.0, 999.0, 500.0)
+    elif code in ('JPY', 'KRW'):
+        amounts = (500.0, 1000.0, 300.0, 800.0, 3000.0, 2000.0)
+    else:
+        amounts = (5.0, 15.0, 4.0, 12.0, 40.0, 25.0)
+    return [
+        {'label': 'Coffee', 'title': 'Coffee & Cafe', 'category': 'Cafe & Coffee', 'amount': amounts[0], 'mode': 'UPI'},
+        {'label': 'Lunch', 'title': 'Quick Lunch', 'category': 'Food & Dining', 'amount': amounts[1], 'mode': 'UPI'},
+        {'label': 'Snacks', 'title': 'Snacks & Tea', 'category': 'Snacks & Street Food', 'amount': amounts[2], 'mode': 'UPI'},
+        {'label': 'Auto/Cab', 'title': 'Auto / Cab Ride', 'category': 'Local Commute & Auto', 'amount': amounts[3], 'mode': 'UPI'},
+        {'label': 'Shopping', 'title': 'Everyday Shopping', 'category': 'Shopping', 'amount': amounts[4], 'mode': PAY_CREDIT_CARD},
+        {'label': 'Groceries', 'title': 'Quick Groceries', 'category': 'Groceries', 'amount': amounts[5], 'mode': 'UPI'},
+    ]
+
+
+def _receipt_strip_noise(line):
+    s = re.sub(r'\b\d{1,4}[-/]\d{1,2}[-/]\d{2,4}\b', ' ', line)
+    s = re.sub(r'\b\d{10,}\b', ' ', s)
+    s = re.sub(r'\b(?:inv|invoice|order|utr|ref|txn|gstin|bill\s*no)[\s:#-]*[a-z0-9-]+\b', ' ', s, flags=re.I)
+    s = re.sub(r'\b\d+(?:\.\d+)?\s*%', ' ', s)
+    return s
+
+
+def _extract_currency_amounts_from_line(cleaned_line):
+    found = []
+    for m in re.finditer(r'(?:₹|rs\.?|inr|\$|€|£)\s*(\d[\d,]*(?:\.\d{1,2})?)', cleaned_line, flags=re.I):
+        val = parse_finite_float(m.group(1).replace(',', ''))
+        if val is not None and 0.5 <= val <= 10000000.0:
+            found.append(round(val, 2))
+    return found
+
+
+def _extract_plain_amounts_from_line(cleaned_line, decimal_only=False):
+    pattern = r'\b(\d[\d,]*\.\d{2})\b' if decimal_only else r'\b(\d[\d,]*(?:\.\d{1,2})?)\b'
+    found = []
+    for m in re.finditer(pattern, cleaned_line):
+        val = parse_finite_float(m.group(1).replace(',', ''))
+        if val is not None and 0.5 <= val <= 10000000.0:
+            found.append(round(val, 2))
+    return found
+
+
+def _find_total_keyword_amount(lines):
+    for kw in RECEIPT_TOTAL_KEYWORDS:
+        for line in reversed(lines):
+            low = line.lower()
+            if kw not in low or (kw == 'total' and 'sub' in low):
+                continue
+            cleaned = _receipt_strip_noise(line)
+            vals = _extract_currency_amounts_from_line(cleaned) or _extract_plain_amounts_from_line(cleaned)
+            if vals:
+                return vals[-1]
+    return None
+
+
+def _receipt_extract_amount(lines):
+    kw_amount = _find_total_keyword_amount(lines)
+    if kw_amount is not None:
+        return kw_amount, True
+
+    curr_vals = []
+    for line in lines:
+        curr_vals.extend(_extract_currency_amounts_from_line(_receipt_strip_noise(line)))
+    if curr_vals:
+        return max(curr_vals), True
+
+    dec_vals = []
+    for line in lines:
+        dec_vals.extend(_extract_plain_amounts_from_line(_receipt_strip_noise(line), decimal_only=True))
+    if dec_vals:
+        return max(dec_vals), False
+    return None, False
+
+
+def _receipt_extract_merchant(lines, full_text):
+    low = full_text.lower()
+    for needle, display_name in KNOWN_RECEIPT_MERCHANTS:
+        if needle in low:
+            return display_name, True
+
+    paid_to_m = re.search(r'\bpaid\s+to\s+([A-Za-z][A-Za-z0-9 &\'-]{1,40})', full_text, flags=re.I)
+    if paid_to_m:
+        cand = re.sub(r'\b(?:via|using|on|at|rs|inr|upi)\b.*$', '', paid_to_m.group(1), flags=re.I).strip()
+        if len(cand) >= 2:
+            return cand.title()[:80], True
+
+    for line in lines[:5]:
+        cleaned = re.sub(r'[^A-Za-z0-9 &\'-]+', ' ', line).strip()
+        low_c = cleaned.lower()
+        alpha_count = sum(1 for ch in cleaned if ch.isalpha())
+        if alpha_count >= 3 and not any(sk in low_c for sk in RECEIPT_HEADER_SKIP):
+            return cleaned[:80], True
+    return 'Receipt Purchase', False
+
+
+def _receipt_extract_category(full_text, user):
+    low = full_text.lower()
+    if user is not None:
+        budget_names = [b.name.strip() for b in user.budgets if b.name and b.name.strip()]
+        matched_budget = _match_user_category(low, budget_names)
+        if matched_budget:
+            return matched_budget
+    for cat, keywords in CSV_EXPENSE_CATEGORY_RULES:
+        if any(k in low for k in keywords):
+            return cat
+    return 'Other'
+
+
+def _receipt_extract_payment_mode(low_text):
+    if any(k in low_text for k in RECEIPT_UPI_HINTS):
+        return 'UPI'
+    if any(k in low_text for k in RECEIPT_CARD_HINTS):
+        return PAY_CREDIT_CARD
+    if any(k in low_text for k in ('bank transfer', 'neft', 'imps', 'rtgs', 'netbanking')):
+        return PAY_BANK_TRANSFER
+    if 'cash' in low_text:
+        return 'Cash'
+    return 'UPI'
+
+
+def _receipt_extract_date(full_text):
+    today = datetime.now().date()
+    earliest = today - timedelta(days=730)
+    patterns = (
+        (r'\b(\d{4}-\d{2}-\d{2})\b', ('%Y-%m-%d',)),
+        (r'\b(\d{1,2}/\d{1,2}/\d{4})\b', ('%d/%m/%Y', '%m/%d/%Y')),
+        (r'\b(\d{1,2}-\d{1,2}-\d{4})\b', ('%d-%m-%Y', '%m-%d-%Y')),
+        (r'\b(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})\b', ('%d %b %Y', '%d %B %Y')),
+    )
+    for regex, fmts in patterns:
+        m = re.search(regex, full_text)
+        if not m:
+            continue
+        for fmt in fmts:
+            try:
+                parsed_dt = datetime.strptime(m.group(1), fmt).date()
+                if earliest <= parsed_dt <= today:
+                    return parsed_dt.strftime('%Y-%m-%d')
+            except ValueError:
+                continue
+    return today.strftime('%Y-%m-%d')
+
+
+def parse_receipt_text(ocr_text, user=None):
+    raw = (ocr_text or '').strip()
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    today_str = datetime.now().strftime('%Y-%m-%d')
+    if not lines:
+        return {
+            'amount': None,
+            'title': 'Receipt Purchase',
+            'category': 'Other',
+            'payment_mode': 'UPI',
+            'date': today_str,
+            'confidence': 'low',
+        }
+
+    amount, is_strong_amount = _receipt_extract_amount(lines)
+    title, matched_merchant = _receipt_extract_merchant(lines, raw)
+    category = _receipt_extract_category(raw, user)
+    payment_mode = _receipt_extract_payment_mode(raw.lower())
+    date_val = _receipt_extract_date(raw)
+
+    if amount is None or amount <= 0:
+        confidence = 'low'
+    elif is_strong_amount and (matched_merchant or category != 'Other'):
+        confidence = 'high'
+    else:
+        confidence = 'medium'
+
+    return {
+        'amount': amount,
+        'title': title,
+        'category': category,
+        'payment_mode': payment_mode,
+        'date': date_val,
+        'confidence': confidence,
+    }
+
+
+def _starter_monthly_budget_limit(amount, currency_code):
+    if (currency_code or 'INR').upper() == 'INR':
+        return float(max(round(amount * 5.0, -2), 2000.0))
+    return float(max(round(amount * 5.0, -1), 100.0))
+
+
+def _sync_or_autocreate_quick_budget(user, category, amount, flash_alerts=False):
+    norm = category.strip().lower()
+    matched = BudgetCategory.query.filter(
+        BudgetCategory.user_id == user.id,
+        BudgetCategory.period == 'Monthly',
+        func.trim(func.lower(BudgetCategory.name)) == norm
+    ).first()
+
+    auto_created = False
+    if not matched and _is_alert_enabled(user.auto_budget_small_expenses):
+        starter = _starter_monthly_budget_limit(amount, user.currency)
+        matched = BudgetCategory(
+            user_id=user.id,
+            name=category[:100],
+            allocated=starter,
+            spent=0.0,
+            period='Monthly',
+            alert_threshold=80
+        )
+        db.session.add(matched)
+        db.session.flush()
+        auto_created = True
+
+    sync_budget_spent_cache(user.id, category)
+    if not matched:
+        return None
+
+    keys = get_period_keys()
+    live_spent = compute_budget_spent(user.id, matched, keys['current_month_key'], keys['current_year_key'], keys['today_str'])
+    matched.spent = live_spent
+    item = build_live_budget_item(matched, live_spent)
+
+    if item['is_alert']:
+        kind = 'over' if item['is_over'] else 'warn'
+        dkey = f"budget-{kind}-{item['id']}-{keys['current_month_key']}"
+        if item['is_over']:
+            over_by = round(item['spent'] - item['allocated'], 2)
+            msg = f"Budget Alert: You exceeded your \"{item['name']}\" budget by {_format_money_for_user(over_by, user)} ({item['percentage']}% used)!"
+            _upsert_notification(user.id, dkey, 'budget', 'danger', f"Budget Exceeded: {item['name']}", msg, '/budgets', force_unread=True)
+            if flash_alerts:
+                flash(msg, 'danger')
+        else:
+            msg = f"Budget Warning: \"{item['name']}\" reached {item['percentage']}% ({_format_money_for_user(item['remaining'], user)} left)."
+            _upsert_notification(user.id, dkey, 'budget', 'warning', f"Budget Near Limit: {item['name']}", msg, '/budgets', force_unread=True)
+            if flash_alerts:
+                flash(msg, 'warning')
+
+    return {
+        'name': item['name'],
+        'spent': item['spent'],
+        'allocated': item['allocated'],
+        'remaining': item['remaining'],
+        'percentage': item['percentage'],
+        'status': item['status'],
+        'status_class': item['status_class'],
+        'auto_created': auto_created,
+    }
+
+
+def _resolve_quick_expense_account(user, account_id, amount):
+    target_acc_id = account_id if account_id is not None else user.default_quick_account_id
+    if not target_acc_id:
+        return None, None
+    linked_acc = Account.query.filter_by(id=target_acc_id, user_id=user.id).first()
+    if not linked_acc:
+        return None, None
+    if linked_acc.account_type != PAY_CREDIT_CARD and round(linked_acc.balance - amount, 2) < 0.0:
+        return None, f'Insufficient balance in {linked_acc.name} — saved expense without deducting account balance.'
+    return linked_acc, None
+
+
+def _commit_quick_expense(user, parsed_data, account_id=None, flash_alerts=False):
+    amount = parse_finite_float(parsed_data.get('amount'))
+    if amount is None or amount <= 0:
+        return {'saved': False, 'error': 'Expense amount must be greater than zero.'}
+
+    amount = round(amount, 2)
+    title = (parsed_data.get('title') or '').strip()[:150] or 'Quick Expense'
+    category = (parsed_data.get('category') or '').strip()[:80] or 'Other'
+    payment_mode = (parsed_data.get('payment_mode') or 'UPI').strip()[:50] or 'UPI'
+    raw_date = (parsed_data.get('date') or '').strip()
+    date_val = raw_date if validate_iso_date(raw_date) else datetime.now().strftime('%Y-%m-%d')
+    notes = (parsed_data.get('notes') or 'Logged via Quick Capture').strip()[:250]
+
+    linked_acc, account_warning = _resolve_quick_expense_account(user, account_id, amount)
+    txn = Transaction(
+        user_id=user.id,
+        account_id=linked_acc.id if linked_acc else None,
+        title=title,
+        category=category,
+        amount=amount,
+        txn_type='expense',
+        payment_mode=payment_mode,
+        date=date_val,
+        status='Completed',
+        notes=notes
+    )
+    db.session.add(txn)
+    if linked_acc:
+        linked_acc.balance = round(linked_acc.balance - amount, 2)
+    db.session.flush()
+
+    budget_info = _sync_or_autocreate_quick_budget(user, category, amount, flash_alerts=flash_alerts)
+    db.session.commit()
+
+    return {
+        'saved': True,
+        'account_warning': account_warning,
+        'transaction': {
+            'id': txn.id,
+            'title': txn.title,
+            'category': txn.category,
+            'amount': txn.amount,
+            'formatted_amount': _format_money_for_user(txn.amount, user),
+            'payment_mode': txn.payment_mode,
+            'date': txn.date,
+        },
+        'budget': budget_info,
+    }
+
+
+def _handle_receipt_scan_request(user, flash_alerts=False):
+    payload = request.get_json(silent=True) if request.is_json else request.form
+    payload = payload or {}
+    ocr_text = (payload.get('ocr_text') or '').strip()
+    auto_raw = payload.get('auto_save', True)
+    auto_save = auto_raw if isinstance(auto_raw, bool) else str(auto_raw).strip().lower() in ('1', 'true', 'yes', 'on')
+    acc_override = _parse_optional_int(str(payload.get('account_id') or '').strip())
+
+    parsed = parse_receipt_text(ocr_text, user)
+    if parsed['confidence'] == 'high' and auto_save:
+        parsed['notes'] = 'Auto-logged from Receipt / Bill Photo Scan'
+        res = _commit_quick_expense(user, parsed, account_id=acc_override, flash_alerts=flash_alerts)
+        res['parsed'] = parsed
+        return jsonify(res), 200
+
+    reason = (
+        'Could not detect a clear total amount — please review or enter manually.'
+        if parsed['confidence'] == 'low'
+        else 'Please review the scanned fields and tap Save Expense.'
+    )
+    return jsonify({'saved': False, 'parsed': parsed, 'reason': reason}), 200
+
+
+@app.route('/quick-add')
+@login_required
+def quick_add_page():
+    accounts_list = Account.query.filter_by(user_id=current_user.id).order_by(Account.name.asc()).all()
+    presets = _build_quick_spend_presets(current_user.currency or 'INR')
+    return render_template(
+        'quick_add.html',
+        active_page='quick_add',
+        page_title='Quick Add & Receipt Scan',
+        accounts=accounts_list,
+        presets=presets,
+        default_account_id=current_user.default_quick_account_id,
+        today_str=datetime.now().strftime('%Y-%m-%d')
+    )
+
+
+@app.route('/quick-add/save', methods=['POST'])
+@login_required
+def quick_add_save():
+    acc_id = _parse_optional_int(request.form.get('account_id', '').strip())
+    parsed = {
+        'title': request.form.get('title', '').strip(),
+        'category': request.form.get('category', '').strip(),
+        'amount': request.form.get('amount', '').strip(),
+        'payment_mode': request.form.get('payment_mode', 'UPI').strip(),
+        'date': request.form.get('date', datetime.now().strftime('%Y-%m-%d')).strip(),
+        'notes': request.form.get('notes', 'Logged via Quick Add').strip(),
+    }
+    res = _commit_quick_expense(current_user, parsed, account_id=acc_id, flash_alerts=True)
+    if not res.get('saved'):
+        flash(res.get('error') or 'Unable to save quick expense.', 'danger')
+    else:
+        txn = res['transaction']
+        budget_note = ''
+        if res.get('budget') and res['budget'].get('auto_created'):
+            budget_note = f" (Started monthly budget for {res['budget']['name']})"
+        flash(f"Saved {txn['title']} — {txn['formatted_amount']} under {txn['category']}{budget_note}.", 'success')
+        if res.get('account_warning'):
+            flash(res['account_warning'], 'warning')
+
+    next_target = request.form.get('next', '').strip()
+    if is_safe_redirect_url(next_target):
+        return redirect(next_target)
+    return redirect(url_for('quick_add_page'))
+
+
+@app.route('/scan-receipt', methods=['POST'])
+@login_required
+def scan_receipt():
+    return _handle_receipt_scan_request(current_user, flash_alerts=False)
+
+
+def _render_public_quick_page(token_user, token, result=None, error_msg=None):
+    code = token_user.currency or 'INR'
+    sym = CURRENCIES.get(code, {'symbol': code})['symbol']
+    categories = _build_expense_category_options(token_user)
+    presets = _build_quick_spend_presets(code)
+    return render_template(
+        'quick_capture_public.html',
+        token=token,
+        owner_first_name=(token_user.fullname or 'FinAxis').split()[0],
+        user_theme=token_user.theme or 'light',
+        currency_code=code,
+        currency_symbol=sym,
+        categories=categories,
+        presets=presets,
+        today_str=datetime.now().strftime('%Y-%m-%d'),
+        result=result,
+        error_msg=error_msg,
+        format_user_money=lambda v: _format_money_for_user(v, token_user)
+    )
+
+
+@app.route('/q/<token>', methods=['GET'])
+def quick_capture_public_page(token):
+    token_user = _lookup_quick_token_user(token)
+    if not token_user:
+        return ('Not Found', 404)
+    return _render_public_quick_page(token_user, token)
+
+
+@app.route('/q/<token>/add', methods=['POST'])
+def quick_capture_public_add(token):
+    token_user = _lookup_quick_token_user(token)
+    if not token_user:
+        return ('Not Found', 404)
+    if _is_quick_capture_rate_limited(request.remote_addr or 'local', token):
+        return ('Too Many Requests', 429)
+
+    parsed = {
+        'title': request.form.get('title', '').strip(),
+        'category': request.form.get('category', '').strip(),
+        'amount': request.form.get('amount', '').strip(),
+        'payment_mode': request.form.get('payment_mode', 'UPI').strip(),
+        'date': request.form.get('date', datetime.now().strftime('%Y-%m-%d')).strip(),
+        'notes': request.form.get('notes', 'Logged via Quick Capture Link').strip(),
+    }
+    res = _commit_quick_expense(token_user, parsed, account_id=None, flash_alerts=False)
+    if not res.get('saved'):
+        return _render_public_quick_page(token_user, token, result=None, error_msg=res.get('error')), 400
+    return _render_public_quick_page(token_user, token, result=res, error_msg=None), 200
+
+
+@app.route('/q/<token>/scan', methods=['POST'])
+def quick_capture_public_scan(token):
+    token_user = _lookup_quick_token_user(token)
+    if not token_user:
+        return jsonify({'saved': False, 'error': 'Not Found'}), 404
+    if _is_quick_capture_rate_limited(request.remote_addr or 'local', token):
+        return jsonify({'saved': False, 'error': 'Rate limit exceeded. Please wait a minute.'}), 429
+    return _handle_receipt_scan_request(token_user, flash_alerts=False)
 
 
 def _bootstrap_app_database():

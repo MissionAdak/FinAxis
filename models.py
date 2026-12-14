@@ -43,6 +43,13 @@ class User(UserMixin, BaseModel):
     alert_anomaly_enabled    = db.Column(db.Boolean, default=True)
     alert_goal_enabled       = db.Column(db.Boolean, default=True)
     alert_investment_enabled = db.Column(db.Boolean, default=True)
+    quick_capture_token      = db.Column(db.String(64), unique=True, nullable=True, index=True)
+    default_quick_account_id = db.Column(
+        db.Integer,
+        db.ForeignKey('accounts.id', use_alter=True, name='fk_users_default_quick_account'),
+        nullable=True
+    )
+    auto_budget_small_expenses = db.Column(db.Boolean, default=True)
     income_sources        = db.Column(db.String(255), nullable=True)
     financial_preferences = db.Column(db.String(255), nullable=True)
 
@@ -50,7 +57,7 @@ class User(UserMixin, BaseModel):
 
     transactions          = db.relationship('Transaction', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
     budgets               = db.relationship('BudgetCategory', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
-    accounts              = db.relationship('Account', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
+    accounts              = db.relationship('Account', foreign_keys='Account.user_id', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
     investments           = db.relationship('Investment', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
     portfolio_history     = db.relationship('PortfolioHistory', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)
     goals                 = db.relationship('Goal', backref='user', cascade=CASCADE_ALL_DELETE_ORPHAN, lazy=True)

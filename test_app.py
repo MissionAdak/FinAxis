@@ -14,7 +14,8 @@ from datetime import datetime, timedelta
 from sqlalchemy import text
 from app import (
     app, db, init_seed_demo_accounts, compute_budget_spent,
-    compute_all_budget_spends, CURRENCIES, get_period_keys, send_email_optional
+    compute_all_budget_spends, CURRENCIES, get_period_keys, send_email_optional,
+    parse_receipt_text
 )
 from models import (
     User, Investment, PortfolioHistory, Goal, GoalTransaction, Account,
@@ -287,7 +288,7 @@ def test_fintech_platform():
             '/categories', '/reports', '/reports?view=digest', '/settings',
             '/settings?tab=alerts', '/health', '/notifications',
             '/investments?tab=planner', '/goals',
-            '/import', '/bills', '/loans', '/copilot', '/tax'
+            '/import', '/bills', '/loans', '/copilot', '/tax', '/quick-add'
         ]
         node_bin = shutil.which('node')
         for route in all_routes:
@@ -655,7 +656,7 @@ def test_empty_account_safety():
                 '/reports', '/reports?period=year', '/reports?view=digest',
                 '/investments', '/investments?tab=performance', '/goals', '/health',
                 '/notifications', '/settings', '/settings?tab=alerts',
-                '/import', '/bills', '/loans', '/copilot', '/tax'
+                '/import', '/bills', '/loans', '/copilot', '/tax', '/quick-add'
             ]
             for route in empty_routes:
                 resp = client.get(route)
@@ -1224,6 +1225,242 @@ def test_milestone4_reporting_perf_security():
         assert elapsed_ms < 300.0, f'/dashboard took {elapsed_ms:.1f}ms (expected < 300ms)'
 
 
+def test_quick_capture_small_expenses_and_photo_scanner():
+    # --- 1. Deterministic Receipt Parser Accuracy ---
+    cafe_res = parse_receipt_text('Starbucks Coffee\nCaffe Latte 340\nGrand Total Rs. 340.00')
+    assert cafe_res['category'] == 'Cafe & Coffee'
+    assert cafe_res['amount'] == 340.0
+    assert cafe_res['confidence'] == 'high'
+
+    shop_res = parse_receipt_text('Zara India\nLinen Shirt\nNet Payable ₹2,499.00\nPaid via Visa Card')
+    assert shop_res['category'] == 'Shopping'
+    assert shop_res['amount'] == 2499.0
+    assert shop_res['payment_mode'] == 'Credit Card'
+    assert shop_res['confidence'] == 'high'
+
+    upi_res = parse_receipt_text('Paid to Zomato ₹420 via Google Pay UPI')
+    assert upi_res['category'] == 'Food & Dining'
+    assert upi_res['amount'] == 420.0
+    assert upi_res['payment_mode'] == 'UPI'
+    assert upi_res['confidence'] == 'high'
+
+    blurry_res = parse_receipt_text('...')
+    assert blurry_res['confidence'] == 'low'
+    assert blurry_res['amount'] is None
+
+    # --- 2. Login Remember-Me Default & PWA Shortcut ---
+    with app.test_client() as client:
+        login_page = client.get('/login')
+        assert login_page.status_code == 200
+        login_html = login_page.get_data(as_text=True)
+        assert 'id="remember_me" checked' in login_html
+
+        manifest_resp = client.get('/static/manifest.json')
+        assert manifest_resp.status_code == 200
+        manifest_obj = json.loads(manifest_resp.get_data(as_text=True))
+        shortcuts = manifest_obj.get('shortcuts') or []
+        assert any(s.get('url') == '/quick-add' for s in shortcuts)
+
+        csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', login_html).group(1)
+        lr = client.post('/login', data={
+            'csrf_token': csrf,
+            'email': 'user@personal.com',
+            'password': 'user123',
+            'role': 'user'
+        }, follow_redirects=True)
+        assert lr.status_code == 200
+        dash_html = lr.get_data(as_text=True)
+        assert '1-Tap Small Spend' in dash_html
+        page_csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', dash_html).group(1)
+
+        qa_page = client.get('/quick-add')
+        assert qa_page.status_code == 200
+        assert 'Snap Receipt / Bill / UPI Screenshot' in qa_page.get_data(as_text=True)
+
+        quick_acc_id = None
+        created_txn_ids = []
+        created_budget_names = ['Cafe & Coffee', 'Snacks & Street Food', 'Food & Dining']
+        old_token = None
+        try:
+            with app.app_context():
+                u = User.query.filter_by(email='user@personal.com').first()
+                # Clean any pre-existing test budgets in these small-expense categories
+                for cname in created_budget_names:
+                    old_b = BudgetCategory.query.filter_by(user_id=u.id, name=cname, period='Monthly').first()
+                    if old_b:
+                        db.session.delete(old_b)
+                q_acc = Account(user_id=u.id, name='__QUICK_SCAN_WALLET__', account_type='Wallet', balance=2000.0)
+                db.session.add(q_acc)
+                db.session.commit()
+                quick_acc_id = q_acc.id
+
+            # Save Quick Capture settings (default account + auto-budget enabled)
+            qc_set = client.post('/settings/quick-capture', data={
+                'csrf_token': page_csrf,
+                'default_quick_account_id': str(quick_acc_id),
+                'auto_budget_small_expenses': '1'
+            }, follow_redirects=True)
+            assert qc_set.status_code == 200
+
+            # Blurry scan must NOT auto-save
+            blur_resp = client.post('/scan-receipt', json={
+                'ocr_text': '...',
+                'auto_save': True,
+                'csrf_token': page_csrf
+            })
+            assert blur_resp.status_code == 200
+            blur_json = json.loads(blur_resp.get_data(as_text=True))
+            assert blur_json['saved'] is False
+            assert blur_json['parsed']['confidence'] == 'low'
+
+            # High-confidence scan auto-saves, deducts default account, and auto-creates Monthly budget
+            scan_resp = client.post('/scan-receipt', json={
+                'ocr_text': 'Starbucks Coffee\nGrand Total $40.00\nPaid via UPI',
+                'auto_save': True,
+                'csrf_token': page_csrf
+            })
+            assert scan_resp.status_code == 200
+            scan_json = json.loads(scan_resp.get_data(as_text=True))
+            assert scan_json['saved'] is True
+            assert scan_json['transaction']['amount'] == 40.0
+            assert scan_json['transaction']['category'] == 'Cafe & Coffee'
+            assert scan_json['budget'] is not None
+            assert scan_json['budget']['auto_created'] is True
+            assert scan_json['budget']['spent'] == 40.0
+            created_txn_ids.append(scan_json['transaction']['id'])
+
+            with app.app_context():
+                assert db.session.get(Account, quick_acc_id).balance == 1960.0
+
+            # Second high-confidence scan exceeding the auto-created budget triggers Over Budget alert
+            over_scan = client.post('/scan-receipt', json={
+                'ocr_text': 'Starbucks Coffee\nGrand Total $220.00\nPaid via UPI',
+                'auto_save': True,
+                'csrf_token': page_csrf
+            })
+            assert over_scan.status_code == 200
+            over_json = json.loads(over_scan.get_data(as_text=True))
+            assert over_json['saved'] is True
+            assert over_json['budget']['status'] == 'Over Budget'
+            created_txn_ids.append(over_json['transaction']['id'])
+
+            with app.app_context():
+                u = User.query.filter_by(email='user@personal.com').first()
+                over_n = Notification.query.filter(
+                    Notification.user_id == u.id,
+                    Notification.category == 'budget',
+                    Notification.title.contains('Cafe & Coffee')
+                ).first()
+                assert over_n is not None
+
+            # --- 3. No-Login /q/<token> Generation, Write-Only Security, Add/Scan & Revoke ---
+            gen_resp = client.post('/settings/quick-token', data={
+                'csrf_token': page_csrf,
+                'action': 'generate'
+            }, follow_redirects=True)
+            assert gen_resp.status_code == 200
+            with app.app_context():
+                u = User.query.filter_by(email='user@personal.com').first()
+                assert u.quick_capture_token is not None
+                old_token = u.quick_capture_token
+
+            # Brand-new logged-out client accesses /q/<token>
+            with app.test_client() as anon:
+                pub_get = anon.get(f'/q/{old_token}')
+                assert pub_get.status_code == 200
+                pub_html = pub_get.get_data(as_text=True)
+                assert 'Write-Only Mode' in pub_html
+                # Must NEVER leak account balances, private account names, or transaction history
+                assert '__QUICK_SCAN_WALLET__' not in pub_html
+                assert 'Primary Checking Account' not in pub_html
+                assert 'Primary Monthly Salary' not in pub_html
+                assert '1,740.00' not in pub_html
+
+                pub_csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', pub_html).group(1)
+
+                # Unsigned POST blocked by CSRF
+                no_csrf = anon.post(f'/q/{old_token}/scan', json={
+                    'ocr_text': 'Paid to Zomato $15.00 via Google Pay UPI',
+                    'auto_save': True
+                })
+                assert no_csrf.status_code == 403
+
+                # Valid POST /q/<token>/add without login saves expense & displays budget bar
+                pub_add = anon.post(f'/q/{old_token}/add', data={
+                    'csrf_token': pub_csrf,
+                    'title': '__PUB_SNACK__',
+                    'category': 'Snacks & Street Food',
+                    'amount': '18.50',
+                    'payment_mode': 'UPI',
+                    'date': datetime.now().strftime('%Y-%m-%d')
+                })
+                assert pub_add.status_code == 200
+                pub_add_html = pub_add.get_data(as_text=True)
+                assert '__PUB_SNACK__' in pub_add_html
+                assert 'Snacks &amp; Street Food Monthly Budget' in pub_add_html
+
+                # Valid POST /q/<token>/scan without login auto-saves UPI receipt
+                pub_scan = anon.post(f'/q/{old_token}/scan', json={
+                    'ocr_text': 'Paid to Zomato $25.00 via Google Pay UPI',
+                    'auto_save': True,
+                    'csrf_token': pub_csrf
+                })
+                assert pub_scan.status_code == 200
+                pub_scan_json = json.loads(pub_scan.get_data(as_text=True))
+                assert pub_scan_json['saved'] is True
+                assert pub_scan_json['transaction']['category'] == 'Food & Dining'
+                assert pub_scan_json['transaction']['amount'] == 25.0
+                created_txn_ids.append(pub_scan_json['transaction']['id'])
+
+                # Verify inline JS on /q/<token> passes node --check
+                node_bin = shutil.which('node')
+                if node_bin:
+                    scripts = re.findall(r'<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script>', pub_html, re.S | re.I)
+                    for idx, s in enumerate(scripts):
+                        with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as tf:
+                            tf.write(s)
+                            tname = tf.name
+                        try:
+                            res = subprocess.run([node_bin, '--check', tname], capture_output=True, text=True)
+                            assert res.returncode == 0, f'JS syntax error on /q/<token> script #{idx}: {res.stderr}'
+                        finally:
+                            os.unlink(tname)
+
+            # Revoke token -> logged-out GET & POST immediately return 404
+            rev_resp = client.post('/settings/quick-token', data={
+                'csrf_token': page_csrf,
+                'action': 'revoke'
+            }, follow_redirects=True)
+            assert rev_resp.status_code == 200
+
+            with app.test_client() as anon_rev:
+                assert anon_rev.get(f'/q/{old_token}').status_code == 404
+                assert anon_rev.post(f'/q/{old_token}/add', data={'amount': '10'}).status_code == 404
+                assert anon_rev.post(f'/q/{old_token}/scan', json={'ocr_text': 'test'}).status_code == 404
+        finally:
+            with app.app_context():
+                u = User.query.filter_by(email='user@personal.com').first()
+                u.default_quick_account_id = None
+                u.quick_capture_token = None
+                u.auto_budget_small_expenses = True
+                for tid in created_txn_ids:
+                    t_obj = db.session.get(Transaction, tid)
+                    if t_obj:
+                        db.session.delete(t_obj)
+                for t_row in Transaction.query.filter_by(user_id=u.id, title='__PUB_SNACK__').all():
+                    db.session.delete(t_row)
+                for cname in created_budget_names:
+                    for b_obj in BudgetCategory.query.filter_by(user_id=u.id, name=cname, period='Monthly').all():
+                        db.session.delete(b_obj)
+                    for n_obj in Notification.query.filter(Notification.user_id == u.id, Notification.title.contains(cname)).all():
+                        db.session.delete(n_obj)
+                if quick_acc_id is not None:
+                    a_obj = db.session.get(Account, quick_acc_id)
+                    if a_obj:
+                        db.session.delete(a_obj)
+                db.session.commit()
+
+
 if __name__ == '__main__':
     test_fintech_platform()
     test_monthly_and_yearly_numeric_parity()
@@ -1232,4 +1469,5 @@ if __name__ == '__main__':
     test_milestone4_transfers_csv_bills_loans()
     test_milestone4_copilot_tax_sync_pwa()
     test_milestone4_reporting_perf_security()
+    test_quick_capture_small_expenses_and_photo_scanner()
     print("ALL TESTS PASSED")
