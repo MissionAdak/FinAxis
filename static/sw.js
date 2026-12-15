@@ -1,6 +1,7 @@
-const CACHE_NAME = 'finaxis-static-v1';
+const CACHE_NAME = 'finaxis-static-v2';
 const STATIC_ASSETS = [
   '/static/style.css',
+  '/static/ui.js',
   '/static/manifest.json',
   '/static/images/finaxis-icon.png'
 ];

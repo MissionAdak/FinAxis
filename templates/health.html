@@ -57,6 +57,7 @@
         <div class="overall-pillars-canvas-wrap">
           <canvas
             id="healthPillarsChart"
+            data-on-dark-surface="1"
             data-labels="{{ health.overall.pillar_labels|tojson|forceescape }}"
             data-pcts="{{ health.overall.pillar_pcts|tojson|forceescape }}"
             data-points="{{ health.overall.pillar_points|tojson|forceescape }}"
@@ -511,11 +512,11 @@
 
   document.addEventListener('DOMContentLoaded', function() {
     var isDark = document.documentElement.dataset.theme === 'dark';
-    var trackColor = isDark ? '#1f2937' : '#e2e8f0';
-    var gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
-    var textColor = isDark ? '#94a3b8' : '#64748b';
+    var trackColor = isDark ? 'rgba(96, 165, 250, 0.16)' : '#e2e8f0';
+    var gridColor = isDark ? 'rgba(96, 165, 250, 0.12)' : 'rgba(15, 23, 62, 0.07)';
+    var textColor = isDark ? '#94a3c8' : '#5c6c8e';
 
-    initHealthPillarsChart(gridColor, textColor);
+    initHealthPillarsChart('rgba(191, 219, 254, 0.16)', '#e0edff');
     initCibilGaugeChart(trackColor);
     initCibilTrendChart(isDark, gridColor, textColor);
   });

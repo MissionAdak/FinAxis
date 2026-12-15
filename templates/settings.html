@@ -49,23 +49,23 @@
                 </div>
               </div>
               <div class="theme-info">
-                <strong>Light Mode</strong>
-                <span>Bright white pages with easy-to-read dark text</span>
+                <strong>Frosted Light Mode</strong>
+                <span>Crisp alabaster glass surfaces with deep sapphire contrast</span>
               </div>
             </label>
 
             <label class="theme-option-card {% if user.theme == 'dark' %}active{% endif %}">
               <input type="radio" name="theme" value="dark" {% if user.theme == 'dark' %}checked{% endif %} onchange="this.form.submit()">
-              <div class="theme-preview-box dark-preview">
-                <div class="tp-header"></div>
+              <div class="theme-preview-box dark-preview" style="background:#060b1d;">
+                <div class="tp-header" style="background:#0d1736; border-bottom-color:rgba(96,165,250,0.2);"></div>
                 <div class="tp-body">
-                  <div class="tp-sidebar"></div>
-                  <div class="tp-content"></div>
+                  <div class="tp-sidebar" style="background:#070c1f;"></div>
+                  <div class="tp-content" style="background:linear-gradient(135deg,#0b1636,#1e40af);"></div>
                 </div>
               </div>
               <div class="theme-info">
-                <strong>Dark Mode</strong>
-                <span>Dark background that is gentler on your eyes at night</span>
+                <strong>Midnight Royal-Blue Dark Mode</strong>
+                <span>Deep navy glassmorphism with luminous sapphire accents</span>
               </div>
             </label>
           </div>

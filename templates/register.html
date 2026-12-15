@@ -1,294 +1,253 @@
 {% extends "base.html" %}
 {% block title %}Create Account — FinAxis Platform{% endblock %}
+{% block body_class %}auth-body{% endblock %}
 
 {% block body %}
-<div class="page-wrapper">
+<div class="auth-stage">
+  {% include "_auth_backdrop.html" %}
 
-  <aside class="brand-panel">
-    <div class="brand-inner">
-      <div class="brand-logo">
-        <img src="{{ url_for('static', filename='images/finaxis-icon.png') }}" alt="FinAxis Logo" class="auth-logo-img" />
-        <div class="logo-meta">
-          <span class="logo-text">FinAxis</span>
-          <span class="logo-subtext">Milestone 1: Core Finance</span>
-        </div>
-      </div>
-      <h2 class="brand-headline">Institutional-grade financial reporting &amp; budget tracking.</h2>
-      <p class="brand-sub">Tailored for personal analysts, retail store merchants, and platform finance controllers to manage P&amp;L performance and capital allocation across 20 global currencies.</p>
-      
-      <div class="brand-features">
-        <div class="feature-item">
-          <span class="feature-icon">&#10003;</span>
-          <div>
-            <strong>Top 20 Global Currencies</strong>
-            <span>Dynamic formatting in USD, EUR, GBP, INR, JPY, and 15 more major currencies.</span>
-          </div>
-        </div>
-        <div class="feature-item">
-          <span class="feature-icon">&#10003;</span>
-          <div>
-            <strong>Multi-Role Workspaces</strong>
-            <span>Dedicated views for Standard Users, Shop Owners, and Platform Administrators.</span>
-          </div>
-        </div>
-        <div class="feature-item">
-          <span class="feature-icon">&#10003;</span>
-          <div>
-            <strong>Proactive Budget Threshold Alerts</strong>
-            <span>Configurable alert percentages, variance telemetry, and burn-rate meters.</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="brand-badges">
-        <div class="badge"><span class="badge-dot"></span> Bank-Grade 256-bit Encryption</div>
-        <div class="badge"><span class="badge-dot"></span> Double-Submit CSRF Protected</div>
-      </div>
+  <main class="auth-glass-card auth-glass-wide">
+    <div class="auth-orb-badge" aria-hidden="true">
+      <span class="finaxis-monogram">F</span>
     </div>
-  </aside>
 
-  <main class="form-panel">
-    <div class="form-card form-card-wide">
-
-      <div class="form-header">
-        <div class="platform-tag">FinAxis Workspace Registration</div>
-        <h1 class="form-title">Create your finance account</h1>
-        <p class="form-subtitle">Complete your profile to configure your multi-currency reporting and budget tracking portal.</p>
+    <div class="auth-card-head">
+      <div class="auth-status-chip">
+        <span class="topbar-live-dot" aria-hidden="true"></span>
+        <span>20 Global Currencies &bull; Multi-Role Vault</span>
       </div>
+      <span class="auth-eyebrow">GET STARTED</span>
+      <h1 class="auth-heading">Create your <em class="serif-accent">FinAxis</em> account</h1>
+      <p class="auth-sub">Configure your personal or retail shop financial workspace in seconds.</p>
+    </div>
 
-      {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-          {% for category, message in messages %}
-            <div class="alert alert-{{ category }}">
-              <span class="alert-icon">{% if category == 'danger' %}&#33;{% else %}&#10003;{% endif %}</span>
-              <span>{{ message }}</span>
-            </div>
-          {% endfor %}
-        {% endif %}
-      {% endwith %}
-
-      <form method="POST" action="{{ url_for('register') }}" novalidate>
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}"/>
-
-        <div class="field-row-grid">
-          <div class="field-group">
-            <label for="fullname" class="field-label">Full Name</label>
-            <input
-              type="text"
-              id="fullname"
-              name="fullname"
-              class="field-input"
-              placeholder="e.g. Rahul Sharma"
-              value="{{ fullname }}"
-              autocomplete="name"
-              required
-            />
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="alert alert-{{ category }}">
+            <span class="alert-icon">{% if category == 'danger' %}&#33;{% else %}&#10003;{% endif %}</span>
+            <span>{{ message }}</span>
           </div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
 
-          <div class="field-group">
-            <label for="email" class="field-label">Email Address</label>
-            <input
-              type="email"
-              id="email"
-              name="email"
-              class="field-input"
-              placeholder="rahul@example.com"
-              value="{{ email }}"
-              autocomplete="email"
-              required
-            />
-          </div>
-        </div>
+    <form method="POST" action="{{ url_for('register') }}" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"/>
 
-        <div class="field-row-grid">
-          <div class="field-group">
-            <label for="country" class="field-label">Country / Jurisdiction</label>
-            <select id="country" name="country" class="field-input" onchange="updateCountryUI(this.value)">
-              {% for c in COUNTRIES %}
-                <option value="{{ c }}" {% if country == c %}selected{% endif %}>{{ c }}</option>
-              {% endfor %}
-            </select>
-          </div>
-
-          <div class="field-group">
-            <label for="currency" class="field-label">Preferred Currency (Top 20)</label>
-            <select id="currency" name="currency" class="field-input" onchange="updateCurrencyUI(this.value)">
-              {% for ccode, cinfo in CURRENCIES.items() %}
-                <option value="{{ ccode }}" data-symbol="{{ cinfo.symbol }}" {% if currency == ccode %}selected{% endif %}>
-                  {{ ccode }} ({{ cinfo.symbol }}) — {{ cinfo.name }}
-                </option>
-              {% endfor %}
-            </select>
-          </div>
-        </div>
-
-        <div class="field-row-grid">
-          <div class="field-group">
-            <label for="phone" class="field-label">Phone Number</label>
-            <div class="input-with-prefix">
-              <span class="input-prefix font-mono" id="phone-prefix">+91</span>
-              <input
-                type="tel"
-                id="phone"
-                name="phone"
-                class="field-input prefix-padded font-mono"
-                placeholder="9876543210"
-                value="{{ phone }}"
-                maxlength="20"
-                autocomplete="tel"
-                required
-              />
-            </div>
-            <span class="field-hint" id="phone-hint">10 digits starting with 6, 7, 8, or 9 for India.</span>
-          </div>
-
-          <div class="field-group">
-            <label for="age" class="field-label">Age (Years)</label>
-            <input
-              type="number"
-              id="age"
-              name="age"
-              min="18"
-              max="110"
-              class="field-input font-mono"
-              placeholder="e.g. 32"
-              value="{{ age }}"
-              required
-            />
-          </div>
-        </div>
-
+      <div class="field-row-grid">
         <div class="field-group">
-          <label for="total_income" class="field-label">
-            Annual / Total Income (<span class="currency-tag" id="income-curr-tag">{{ currency }}</span>)
-          </label>
-          <div class="input-with-prefix">
-            <span class="input-prefix font-bold" id="income-prefix">₹</span>
-            <input
-              type="number"
-              step="1000"
-              min="0"
-              id="total_income"
-              name="total_income"
-              class="field-input prefix-padded font-mono"
-              placeholder="e.g. 1200000"
-              value="{{ total_income }}"
-              required
-            />
-          </div>
-          <span class="field-hint">Used to establish your baseline financial reporting and budget capacity ratios.</span>
-        </div>
-
-        <div class="field-group">
-          <label for="address" class="field-label">Address (Street, City, State, Postal Code)</label>
-          <textarea
-            id="address"
-            name="address"
-            class="field-textarea"
-            rows="2"
-            placeholder="e.g. Flat 301, Palm Grove Apts, MG Road, Bengaluru, Karnataka - 560001"
-            required
-          >{{ address }}</textarea>
-        </div>
-
-        <div class="field-group">
-          <span class="field-label">Account Type</span>
-          <div class="role-selector-grid-2">
-
-            <label class="role-card {% if selected_role == 'user' or not selected_role %}active{% endif %}">
-              <input type="radio" name="role" value="user" {% if selected_role == 'user' or not selected_role %}checked{% endif %} onchange="updateRoleUI(this.value)">
-              <div class="role-card-body">
-                <div class="role-header-line">
-                  <span class="role-title">Standard User</span>
-                </div>
-                <span class="role-desc">Personal budgets, income, investments &amp; savings goals</span>
-              </div>
-            </label>
-
-            <label class="role-card {% if selected_role == 'shop_owner' %}active{% endif %}">
-              <input type="radio" name="role" value="shop_owner" {% if selected_role == 'shop_owner' %}checked{% endif %} onchange="updateRoleUI(this.value)">
-              <div class="role-card-body">
-                <div class="role-header-line">
-                  <span class="role-title">Shop Owner</span>
-                </div>
-                <span class="role-desc">Store sales, stock purchases &amp; shop expenses</span>
-              </div>
-            </label>
-
-          </div>
-        </div>
-
-        <div class="field-group" id="business-field-wrap">
-          <label for="business_name" class="field-label">
-            <span id="biz-label-text">Shop / Store Name</span>
-            <span class="field-optional" id="biz-optional-tag">(Optional)</span>
-          </label>
+          <label for="fullname" class="field-label">Full Name</label>
           <input
             type="text"
-            id="business_name"
-            name="business_name"
+            id="fullname"
+            name="fullname"
             class="field-input"
-            placeholder="e.g. Metro Mart Superstore"
-            value="{{ business_name }}"
+            placeholder="e.g. Rahul Sharma"
+            value="{{ fullname }}"
+            autocomplete="name"
+            required
           />
-          <span class="field-hint" id="biz-hint">Required for Shop Owners to track retail store inventory budgets.</span>
         </div>
 
-        <div class="field-row-grid">
-          <div class="field-group">
-            <label for="password" class="field-label">Password</label>
-            <div class="input-wrapper">
-              <input
-                type="password"
-                id="password"
-                name="password"
-                class="field-input"
-                placeholder="Min. 8 characters"
-                autocomplete="new-password"
-                required
-              />
-              <button type="button" class="toggle-pw" onclick="togglePw('password', this)" aria-label="Toggle password view">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                  <circle cx="12" cy="12" r="3"/>
-                </svg>
-              </button>
-            </div>
-          </div>
+        <div class="field-group">
+          <label for="email" class="field-label">Email Address</label>
+          <input
+            type="email"
+            id="email"
+            name="email"
+            class="field-input"
+            placeholder="rahul@example.com"
+            value="{{ email }}"
+            autocomplete="email"
+            required
+          />
+        </div>
+      </div>
 
-          <div class="field-group">
-            <label for="confirm_password" class="field-label">Confirm Password</label>
-            <div class="input-wrapper">
-              <input
-                type="password"
-                id="confirm_password"
-                name="confirm_password"
-                class="field-input"
-                placeholder="Re-enter password"
-                autocomplete="new-password"
-                required
-              />
-              <button type="button" class="toggle-pw" onclick="togglePw('confirm_password', this)" aria-label="Toggle password view">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                  <circle cx="12" cy="12" r="3"/>
-                </svg>
-              </button>
+      <div class="field-row-grid">
+        <div class="field-group">
+          <label for="country" class="field-label">Country / Jurisdiction</label>
+          <select id="country" name="country" class="field-input" onchange="updateCountryUI(this.value)">
+            {% for c in COUNTRIES %}
+              <option value="{{ c }}" {% if country == c %}selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="currency" class="field-label">Preferred Currency (Top 20)</label>
+          <select id="currency" name="currency" class="field-input" onchange="updateCurrencyUI(this.value)">
+            {% for ccode, cinfo in CURRENCIES.items() %}
+              <option value="{{ ccode }}" data-symbol="{{ cinfo.symbol }}" {% if currency == ccode %}selected{% endif %}>
+                {{ ccode }} ({{ cinfo.symbol }}) — {{ cinfo.name }}
+              </option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+
+      <div class="field-row-grid">
+        <div class="field-group">
+          <label for="phone" class="field-label">Phone Number</label>
+          <div class="input-with-prefix">
+            <span class="input-prefix font-mono" id="phone-prefix">+91</span>
+            <input
+              type="tel"
+              id="phone"
+              name="phone"
+              class="field-input prefix-padded font-mono"
+              placeholder="9876543210"
+              value="{{ phone }}"
+              maxlength="20"
+              autocomplete="tel"
+              required
+            />
+          </div>
+          <span class="field-hint" id="phone-hint">10 digits starting with 6, 7, 8, or 9 for India.</span>
+        </div>
+
+        <div class="field-group">
+          <label for="age" class="field-label">Age (Years)</label>
+          <input
+            type="number"
+            id="age"
+            name="age"
+            min="18"
+            max="110"
+            class="field-input font-mono"
+            placeholder="e.g. 32"
+            value="{{ age }}"
+            required
+          />
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label for="total_income" class="field-label">
+          Annual / Total Income (<span class="currency-tag" id="income-curr-tag">{{ currency }}</span>)
+        </label>
+        <div class="input-with-prefix">
+          <span class="input-prefix font-bold" id="income-prefix">&#8377;</span>
+          <input
+            type="number"
+            step="1000"
+            min="0"
+            id="total_income"
+            name="total_income"
+            class="field-input prefix-padded font-mono"
+            placeholder="e.g. 1200000"
+            value="{{ total_income }}"
+            required
+          />
+        </div>
+        <span class="field-hint">Used to establish your baseline financial reporting and budget capacity ratios.</span>
+      </div>
+
+      <div class="field-group">
+        <label for="address" class="field-label">Address (Street, City, State, Postal Code)</label>
+        <textarea
+          id="address"
+          name="address"
+          class="field-textarea"
+          rows="2"
+          placeholder="e.g. Flat 301, Palm Grove Apts, MG Road, Bengaluru, Karnataka - 560001"
+          required
+        >{{ address }}</textarea>
+      </div>
+
+      <div class="field-group">
+        <span class="field-label">Account Type</span>
+        <div class="role-selector-grid-2">
+          <label class="role-card {% if selected_role == 'user' or not selected_role %}active{% endif %}">
+            <input type="radio" name="role" value="user" {% if selected_role == 'user' or not selected_role %}checked{% endif %} onchange="updateRoleUI(this.value)">
+            <div class="role-card-body">
+              <div class="role-header-line">
+                <span class="role-title">Standard User</span>
+              </div>
+              <span class="role-desc">Personal budgets, income, investments &amp; savings goals</span>
             </div>
+          </label>
+
+          <label class="role-card {% if selected_role == 'shop_owner' %}active{% endif %}">
+            <input type="radio" name="role" value="shop_owner" {% if selected_role == 'shop_owner' %}checked{% endif %} onchange="updateRoleUI(this.value)">
+            <div class="role-card-body">
+              <div class="role-header-line">
+                <span class="role-title">Shop Owner</span>
+              </div>
+              <span class="role-desc">Store sales, stock purchases &amp; shop expenses</span>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div class="field-group" id="business-field-wrap">
+        <label for="business_name" class="field-label">
+          <span id="biz-label-text">Shop / Store Name</span>
+          <span class="field-optional" id="biz-optional-tag">(Optional)</span>
+        </label>
+        <input
+          type="text"
+          id="business_name"
+          name="business_name"
+          class="field-input"
+          placeholder="e.g. Metro Mart Superstore"
+          value="{{ business_name }}"
+        />
+        <span class="field-hint" id="biz-hint">Required for Shop Owners to track retail store inventory budgets.</span>
+      </div>
+
+      <div class="field-row-grid">
+        <div class="field-group">
+          <label for="password" class="field-label">Password</label>
+          <div class="input-wrapper">
+            <input
+              type="password"
+              id="password"
+              name="password"
+              class="field-input"
+              placeholder="Min. 8 characters"
+              autocomplete="new-password"
+              required
+            />
+            <button type="button" class="toggle-pw" onclick="togglePw('password', this)" aria-label="Toggle password view">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
           </div>
         </div>
 
-        <button type="submit" class="btn-primary" style="margin-top: 8px;">Register &amp; Open FinAxis Workspace</button>
+        <div class="field-group">
+          <label for="confirm_password" class="field-label">Confirm Password</label>
+          <div class="input-wrapper">
+            <input
+              type="password"
+              id="confirm_password"
+              name="confirm_password"
+              class="field-input"
+              placeholder="Re-enter password"
+              autocomplete="new-password"
+              required
+            />
+            <button type="button" class="toggle-pw" onclick="togglePw('confirm_password', this)" aria-label="Toggle password view">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
 
-      </form>
+      <button type="submit" class="btn-primary" style="margin-top: 8px;">Create Account &rarr;</button>
+    </form>
 
-      <p class="form-footer-link">
-        Already registered on FinAxis? <a href="{{ url_for('login') }}">Sign in here</a>
-      </p>
-
-    </div>
+    <p class="form-footer-link">
+      Already registered on FinAxis? <a href="{{ url_for('login') }}">Sign in here</a>
+    </p>
   </main>
-
 </div>
 
 <script>
@@ -319,17 +278,6 @@
       if (pfx) pfx.textContent = '+';
       if (hint) hint.textContent = 'Standard international number (7 to 15 digits).';
       if (phoneInput) phoneInput.placeholder = '14155552671';
-    }
-  }
-
-  function togglePw(fieldId, btn) {
-    var input = document.getElementById(fieldId);
-    if (input.type === 'password') {
-      input.type = 'text';
-      btn.style.color = '#1a56db';
-    } else {
-      input.type = 'password';
-      btn.style.color = '';
     }
   }
 

@@ -1,20 +1,51 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="{{ user_theme }}" data-sw-url="{{ url_for('static', filename='sw.js') }}">
+<html
+  lang="en"
+  data-theme="{{ user_theme or 'light' }}"
+  data-auth="{{ '1' if current_user.is_authenticated else '0' }}"
+  data-sw-url="{{ url_for('static', filename='sw.js') }}"
+>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#1a56db" />
-  <title>{% block title %}FinAxis — Core Finance Management{% endblock %}</title>
+  <meta name="theme-color" content="#0b1636" />
+  <title>{% block title %}FinAxis — Obsidian-Sapphire Personal &amp; Business Finance{% endblock %}</title>
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/finaxis-icon.png') }}" />
   <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='20261216') }}" />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    (function() {
+      var root = document.documentElement;
+      try {
+        if (localStorage.getItem('finaxis_sidebar_collapsed') === '1') {
+          root.classList.add('sidebar-collapsed');
+        }
+        if (root.dataset.auth !== '1') {
+          var pubTheme = localStorage.getItem('finaxis_public_theme');
+          if (pubTheme === 'dark' || pubTheme === 'light') {
+            root.dataset.theme = pubTheme;
+          }
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='20261217') }}" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
+  <div id="theme-flash-overlay" class="theme-flash-overlay" aria-hidden="true"></div>
+  <div id="finaxis-preloader" class="finaxis-preloader" aria-hidden="true">
+    <div class="preloader-orbit-wrap">
+      <div class="preloader-orbit-ring"></div>
+      <div class="preloader-monogram">F</div>
+    </div>
+    <div class="preloader-wordmark">FINAXIS</div>
+  </div>
+
   {% block body %}{% endblock %}
+  <script src="{{ url_for('static', filename='ui.js', v='20261217') }}" defer></script>
   {% block scripts %}{% endblock %}
   <script>
     if ('serviceWorker' in navigator) {

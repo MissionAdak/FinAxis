@@ -1,104 +1,119 @@
 {% extends "base.html" %}
 
 {% block body %}
+<div id="welcome-reveal-overlay" class="welcome-reveal-overlay" aria-hidden="true">
+  <div class="welcome-reveal-card">
+    <div class="preloader-monogram">F</div>
+    <div class="welcome-reveal-title">Welcome back, <em class="serif-accent">{{ current_user.fullname }}</em></div>
+    <div class="welcome-reveal-bar"></div>
+  </div>
+</div>
+
 <div class="app-shell">
   <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
 
   <aside id="app-sidebar" class="app-sidebar">
     <div class="sidebar-brand">
-      <div class="brand-logo-wrap">
-        <img src="{{ url_for('static', filename='images/finaxis-icon.png') }}" alt="FinAxis Logo" class="brand-logo-img" />
+      <a href="{{ url_for('dashboard') }}" class="brand-logo-wrap" style="text-decoration:none;">
+        <span class="finaxis-monogram" aria-hidden="true">F</span>
         <div class="brand-info">
           <span class="brand-name">FinAxis</span>
-          <span class="brand-tagline">Simple Money Tracker</span>
+          <span class="brand-tagline">Obsidian Finance Suite</span>
         </div>
+      </a>
+      <div class="sidebar-brand-actions">
+        <button type="button" class="sidebar-collapse-btn" data-sidebar-toggle="1" onclick="toggleSidebarCollapse()" aria-label="Toggle sidebar rail" aria-expanded="true" title="Collapse sidebar (Ctrl+B)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <button type="button" class="sidebar-mobile-close" onclick="closeMobileSidebar()" aria-label="Close navigation">&times;</button>
       </div>
-      <button type="button" class="sidebar-mobile-close" onclick="closeMobileSidebar()" aria-label="Close navigation">&times;</button>
     </div>
 
     <nav class="sidebar-nav" aria-label="Main navigation">
       <div class="sidebar-section-label">DAILY MONEY</div>
-      <a href="{{ url_for('dashboard') }}" class="nav-item {% if active_page == 'dashboard' %}active{% endif %}">
-        <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+      <a href="{{ url_for('dashboard') }}" class="nav-item {% if active_page == 'dashboard' %}active{% endif %}" data-tooltip="Dashboard">
+        <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
         <span>Dashboard</span>
       </a>
-      <a href="{{ url_for('quick_add_page') }}" class="nav-item {% if active_page == 'quick_add' %}active{% endif %}">
+      <a href="{{ url_for('quick_add_page') }}" class="nav-item {% if active_page == 'quick_add' %}active{% endif %}" data-tooltip="Quick Add &amp; Scan">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
         <span>Quick Add</span>
       </a>
-      <a href="{{ url_for('expenses') }}" class="nav-item {% if active_page == 'expenses' %}active{% endif %}">
+      <a href="{{ url_for('expenses') }}" class="nav-item {% if active_page == 'expenses' %}active{% endif %}" data-tooltip="Expenses">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
         <span>Expenses</span>
       </a>
-      <a href="{{ url_for('income') }}" class="nav-item {% if active_page == 'income' %}active{% endif %}">
+      <a href="{{ url_for('income') }}" class="nav-item {% if active_page == 'income' %}active{% endif %}" data-tooltip="Income">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
         <span>Income</span>
       </a>
-      <a href="{{ url_for('budgets') }}" class="nav-item {% if active_page == 'budgets' %}active{% endif %}">
+      <a href="{{ url_for('budgets') }}" class="nav-item {% if active_page == 'budgets' %}active{% endif %}" data-tooltip="Budgets">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
         <span>Budgets</span>
       </a>
-      <a href="{{ url_for('history') }}" class="nav-item {% if active_page == 'history' %}active{% endif %}">
-        <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-        <span>History</span>
-      </a>
-      <a href="{{ url_for('compare') }}" class="nav-item {% if active_page == 'compare' %}active{% endif %}">
-        <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-        <span>Compare &amp; Save</span>
-      </a>
-      <a href="{{ url_for('insights') }}" class="nav-item {% if active_page == 'insights' %}active{% endif %}">
-        <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>
-        <span>Smart Insights</span>
-      </a>
-      <a href="{{ url_for('bills') }}" class="nav-item {% if active_page == 'bills' %}active{% endif %}">
+      <a href="{{ url_for('bills') }}" class="nav-item {% if active_page == 'bills' %}active{% endif %}" data-tooltip="Recurring Bills">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
         <span>Recurring Bills</span>
       </a>
-      <a href="{{ url_for('copilot') }}" class="nav-item {% if active_page == 'copilot' %}active{% endif %}">
+      <a href="{{ url_for('history') }}" class="nav-item {% if active_page == 'history' %}active{% endif %}" data-tooltip="History">
+        <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        <span>History</span>
+      </a>
+
+      <div class="sidebar-section-label">INTELLIGENCE</div>
+      <a href="{{ url_for('insights') }}" class="nav-item {% if active_page == 'insights' %}active{% endif %}" data-tooltip="Smart Insights">
+        <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>
+        <span>Smart Insights</span>
+      </a>
+      <a href="{{ url_for('compare') }}" class="nav-item {% if active_page == 'compare' %}active{% endif %}" data-tooltip="Compare &amp; Save">
+        <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+        <span>Compare &amp; Save</span>
+      </a>
+      <a href="{{ url_for('copilot') }}" class="nav-item {% if active_page == 'copilot' %}active{% endif %}" data-tooltip="Smart Copilot">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         <span>Smart Copilot</span>
       </a>
 
       <div class="sidebar-section-label">GROW WEALTH</div>
-      <a href="{{ url_for('investments') }}" class="nav-item {% if active_page == 'investments' %}active{% endif %}">
+      <a href="{{ url_for('investments') }}" class="nav-item {% if active_page == 'investments' %}active{% endif %}" data-tooltip="Investments">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
         <span>Investments</span>
       </a>
-      <a href="{{ url_for('goals') }}" class="nav-item {% if active_page == 'goals' %}active{% endif %}">
+      <a href="{{ url_for('goals') }}" class="nav-item {% if active_page == 'goals' %}active{% endif %}" data-tooltip="Goals">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
         <span>Goals</span>
       </a>
-      <a href="{{ url_for('health') }}" class="nav-item {% if active_page == 'health' %}active{% endif %}">
+      <a href="{{ url_for('health') }}" class="nav-item {% if active_page == 'health' %}active{% endif %}" data-tooltip="Health &amp; CIBIL">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
         <span>Health &amp; CIBIL</span>
       </a>
-      <a href="{{ url_for('loans') }}" class="nav-item {% if active_page == 'loans' %}active{% endif %}">
+      <a href="{{ url_for('loans') }}" class="nav-item {% if active_page == 'loans' %}active{% endif %}" data-tooltip="Loans &amp; EMI">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 21h18"/><path d="M5 21V7l8-4 8 4v14"/><path d="M9 9h1"/><path d="M9 13h1"/><path d="M14 9h1"/><path d="M14 13h1"/></svg>
         <span>Loans &amp; EMI</span>
       </a>
 
       <div class="sidebar-section-label">ACCOUNT &amp; TOOLS</div>
-      <a href="{{ url_for('accounts') }}" class="nav-item {% if active_page == 'accounts' %}active{% endif %}">
+      <a href="{{ url_for('accounts') }}" class="nav-item {% if active_page == 'accounts' %}active{% endif %}" data-tooltip="Accounts">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
         <span>Accounts</span>
       </a>
-      <a href="{{ url_for('categories') }}" class="nav-item {% if active_page == 'categories' %}active{% endif %}">
+      <a href="{{ url_for('categories') }}" class="nav-item {% if active_page == 'categories' %}active{% endif %}" data-tooltip="Categories">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
         <span>Categories</span>
       </a>
-      <a href="{{ url_for('reports') }}" class="nav-item {% if active_page == 'reports' %}active{% endif %}">
+      <a href="{{ url_for('reports') }}" class="nav-item {% if active_page == 'reports' %}active{% endif %}" data-tooltip="Reports">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
         <span>Reports</span>
       </a>
-      <a href="{{ url_for('tax_estimator') }}" class="nav-item {% if active_page == 'tax' %}active{% endif %}">
+      <a href="{{ url_for('tax_estimator') }}" class="nav-item {% if active_page == 'tax' %}active{% endif %}" data-tooltip="Tax &amp; GST">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2" ry="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="16" y2="11"/><line x1="8" y1="16" x2="12" y2="16"/></svg>
         <span>Tax &amp; GST</span>
       </a>
-      <a href="{{ url_for('import_csv_page') }}" class="nav-item {% if active_page == 'import' %}active{% endif %}">
+      <a href="{{ url_for('import_csv_page') }}" class="nav-item {% if active_page == 'import' %}active{% endif %}" data-tooltip="Import CSV">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
         <span>Import CSV</span>
       </a>
-      <a href="{{ url_for('settings') }}" class="nav-item {% if active_page == 'settings' %}active{% endif %}">
+      <a href="{{ url_for('settings') }}" class="nav-item {% if active_page == 'settings' %}active{% endif %}" data-tooltip="Settings">
         <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>Settings</span>
       </a>
@@ -167,8 +182,9 @@
         </div>
       </div>
 
-      <button type="button" class="btn-sidebar-add" data-default-type="{% if active_page == 'income' %}income{% else %}expense{% endif %}" onclick="openTransactionModal(this.dataset.defaultType)">
-        <span class="btn-plus-icon">+</span> Add Transaction
+      <button type="button" class="btn-sidebar-add" data-tooltip="Add Transaction" data-default-type="{% if active_page == 'income' %}income{% else %}expense{% endif %}" onclick="openTransactionModal(this.dataset.defaultType)">
+        <span class="btn-plus-icon">+</span>
+        <span class="btn-sidebar-add-label">Add Transaction</span>
       </button>
     </div>
   </aside>
@@ -176,17 +192,32 @@
   <div class="app-content-wrapper">
     <header class="app-header">
       <div class="header-left">
-        <button type="button" class="mobile-menu-btn" onclick="openMobileSidebar()" aria-label="Open menu">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        <button type="button" class="sidebar-rail-toggle-btn" data-sidebar-toggle="1" onclick="toggleSidebarCollapse()" aria-label="Toggle navigation menu" aria-expanded="true" title="Toggle sidebar (Ctrl+B)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
         </button>
-        <h1 class="header-page-title">{{ page_title }}</h1>
+        <div class="topbar-breadcrumb">
+          <span class="topbar-crumb-brand">FinAxis</span>
+          <span class="topbar-crumb-sep" aria-hidden="true">&#8250;</span>
+          <h1 class="topbar-crumb-pill">{{ page_title }}</h1>
+          <span class="topbar-date-badge font-mono">
+            <span class="topbar-live-dot" aria-hidden="true"></span>
+            {{ today_iso }}
+          </span>
+        </div>
       </div>
 
       <div class="header-right">
-        <form method="POST" action="{{ url_for('toggle_theme') }}" class="inline-icon-form" data-no-disable="1">
+        <a href="{{ url_for('quick_add_page') }}" class="topbar-quick-pill" title="Quick Add or Snap Receipt">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          <span>Quick Add</span>
+        </a>
+
+        <span class="topbar-currency-pill font-mono" title="Active workspace currency">{{ currency_code }} {{ currency_symbol }}</span>
+
+        <form method="POST" action="{{ url_for('toggle_theme') }}" class="inline-icon-form theme-toggle-form" data-no-disable="1">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}"/>
-          <button type="submit" class="header-icon-btn" title="Switch Light or Dark Mode">
-            <span class="sr-only">Switch Light or Dark Mode</span>
+          <button type="submit" class="header-icon-btn" title="Switch Light or Midnight Blue Mode">
+            <span class="sr-only">Switch Light or Midnight Blue Mode</span>
             {% if user_theme == 'dark' %}
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
             {% else %}
@@ -245,21 +276,44 @@
           </div>
         </div>
 
-        <div class="header-profile-badge">
-          <div class="user-avatar">{{ current_user.fullname[0].upper() }}</div>
-          <div class="user-meta">
-            <span class="user-name">{{ current_user.fullname }}</span>
-            <span class="user-role-tag {{ current_user.role_badge_class }}">
-              {% if current_user.role == 'admin' %}Administrator
-              {% elif current_user.role == 'shop_owner' %}Shop Owner
-              {% else %}Personal Account{% endif %}
+        <div class="profile-menu-wrap">
+          <button type="button" class="profile-trigger-btn" onclick="toggleProfileDropdown()" aria-label="Open account menu">
+            <span class="user-avatar">{{ current_user.fullname[0].upper() }}</span>
+            <span class="profile-trigger-meta">
+              <span class="profile-trigger-name">{{ current_user.fullname }}</span>
+              <span class="profile-trigger-role">
+                {% if current_user.role == 'admin' %}Administrator
+                {% elif current_user.role == 'shop_owner' %}Shop Owner
+                {% else %}Personal Vault{% endif %}
+              </span>
             </span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+
+          <div id="profile-dropdown-menu" class="profile-dropdown-menu">
+            <div class="profile-dd-head">
+              <span class="profile-dd-name">{{ current_user.fullname }}</span>
+              <span class="profile-dd-email">{{ current_user.email }}</span>
+            </div>
+            <a href="{{ url_for('settings', tab='profile') }}" class="profile-dd-item">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              Profile &amp; Currency
+            </a>
+            <a href="{{ url_for('settings', tab='appearance') }}" class="profile-dd-item">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/></svg>
+              Theme &amp; Preferences
+            </a>
+            <a href="{{ url_for('welcome_landing') }}" class="profile-dd-item">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+              Preview Landing Page
+            </a>
+            <div class="profile-dd-divider"></div>
+            <button type="button" class="profile-dd-item profile-dd-signout" onclick="openSignoutModal()">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+              Sign out
+            </button>
           </div>
         </div>
-
-        <a href="{{ url_for('logout') }}" class="btn-logout" title="Sign out of FinAxis">
-          Sign Out
-        </a>
       </div>
     </header>
 
@@ -465,6 +519,25 @@
         <button type="submit" id="edit-txn-submit" class="btn-primary btn-auto-width">Save Changes</button>
       </div>
     </form>
+  </div>
+</div>
+
+<div id="modal-signout" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="signout-modal-heading">
+  <div class="modal-dialog signout-modal-dialog">
+    <div class="signout-modal-top">
+      <h3 class="signout-modal-title" id="signout-modal-heading">Sign out of FinAxis?</h3>
+      <button type="button" class="modal-close" onclick="closeModal('modal-signout')" aria-label="Close sign out dialog">&times;</button>
+    </div>
+    <p class="signout-modal-desc">
+      You're signed in as <strong>{{ current_user.email }}</strong>. You'll need your password to sign back in.
+    </p>
+    <div class="signout-modal-actions">
+      <button type="button" class="btn-secondary" onclick="closeModal('modal-signout')">Cancel</button>
+      <a href="{{ url_for('logout') }}" class="btn-signout-rose">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        Sign out
+      </a>
+    </div>
   </div>
 </div>
 

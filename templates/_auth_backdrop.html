@@ -1,0 +1,107 @@
+<div class="auth-bg-stage" aria-hidden="true">
+  <div class="auth-bg-grid">
+    <div class="auth-mock-card auth-mock-sapphire">
+      <div class="mock-pill"></div>
+      <div class="mock-num font-mono">FinAxis Vault</div>
+      <div class="mock-bars">
+        <span style="height:40%;"></span><span style="height:68%;"></span><span style="height:52%;"></span><span style="height:86%;"></span><span style="height:74%;"></span><span style="height:96%;"></span>
+      </div>
+    </div>
+    <div class="auth-mock-card">
+      <div class="mock-pill"></div>
+      <div class="mock-num font-mono">Cash Flow</div>
+      <div class="mock-bars">
+        <span style="height:55%;"></span><span style="height:75%;"></span><span style="height:60%;"></span><span style="height:90%;"></span><span style="height:72%;"></span>
+      </div>
+    </div>
+    <div class="auth-mock-card">
+      <div class="mock-pill"></div>
+      <div class="mock-gauge-arc"></div>
+      <div style="text-align:center; font-size:12px; font-weight:700; opacity:0.65;">CIBIL &amp; Health</div>
+    </div>
+    <div class="auth-mock-card auth-mock-indigo">
+      <div class="mock-pill"></div>
+      <div class="mock-num font-mono">Investments</div>
+      <div class="mock-bars">
+        <span style="height:36%;"></span><span style="height:54%;"></span><span style="height:66%;"></span><span style="height:82%;"></span><span style="height:94%;"></span>
+      </div>
+    </div>
+
+    <div class="auth-mock-card">
+      <div class="mock-pill"></div>
+      <div class="mock-num font-mono">Budgets</div>
+      <div class="mock-bars">
+        <span style="height:62%;"></span><span style="height:44%;"></span><span style="height:78%;"></span><span style="height:56%;"></span>
+      </div>
+    </div>
+    <div class="auth-mock-card auth-mock-obsidian">
+      <div class="mock-pill"></div>
+      <div class="mock-num font-mono">Accounts</div>
+      <div style="margin-top:auto; font-size:11px; opacity:0.65;">Multi-Currency Ledger</div>
+    </div>
+    <div class="auth-mock-card auth-mock-sapphire">
+      <div class="mock-pill"></div>
+      <div class="mock-num font-mono">Smart Goals</div>
+      <div class="mock-bars">
+        <span style="height:48%;"></span><span style="height:65%;"></span><span style="height:78%;"></span><span style="height:92%;"></span>
+      </div>
+    </div>
+    <div class="auth-mock-card">
+      <div class="mock-pill"></div>
+      <div class="mock-num font-mono">Tax &amp; GST</div>
+      <div class="mock-bars">
+        <span style="height:52%;"></span><span style="height:84%;"></span><span style="height:44%;"></span><span style="height:68%;"></span>
+      </div>
+    </div>
+
+    <div class="auth-mock-card auth-mock-indigo">
+      <div class="mock-pill"></div>
+      <div class="mock-num font-mono">Quick Scan</div>
+      <div style="margin-top:auto; font-size:11px; opacity:0.7;">Browser-Local OCR</div>
+    </div>
+    <div class="auth-mock-card">
+      <div class="mock-pill"></div>
+      <div class="mock-gauge-arc"></div>
+      <div style="text-align:center; font-size:12px; font-weight:700; opacity:0.65;">50 / 30 / 20</div>
+    </div>
+    <div class="auth-mock-card">
+      <div class="mock-pill"></div>
+      <div class="mock-num font-mono">Loans &amp; EMI</div>
+      <div class="mock-bars">
+        <span style="height:88%;"></span><span style="height:74%;"></span><span style="height:60%;"></span><span style="height:42%;"></span>
+      </div>
+    </div>
+    <div class="auth-mock-card auth-mock-obsidian">
+      <div class="mock-pill"></div>
+      <div class="mock-num font-mono">Reports</div>
+      <div style="margin-top:auto; font-size:11px; opacity:0.65;">PDF &bull; Excel &bull; CSV</div>
+    </div>
+  </div>
+</div>
+<div class="auth-bg-vignette" aria-hidden="true"></div>
+
+<header class="auth-topbar">
+  <a href="{{ url_for('index') }}" class="auth-brand-pill">
+    <span class="finaxis-monogram finaxis-monogram-sm" aria-hidden="true">F</span>
+    <span>FinAxis</span>
+  </a>
+
+  <div class="auth-topbar-actions">
+    <a href="{{ url_for('index') }}" class="auth-utility-pill">&larr; Back to Home</a>
+    <button
+      type="button"
+      class="auth-utility-pill"
+      data-public-theme-toggle="1"
+      onclick="togglePublicTheme()"
+      aria-label="Toggle Light or Midnight Blue theme"
+    >
+      <span class="icon-moon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </span>
+      <span class="icon-sun" style="display:none;" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/></svg>
+      </span>
+      <span class="theme-toggle-text">Midnight</span>
+    </button>
+  </div>
+</header>

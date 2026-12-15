@@ -1655,6 +1655,106 @@ def test_quick_capture_small_expenses_and_photo_scanner():
                     db.session.commit()
 
 
+def test_obsidian_sapphire_redesign_and_landing():
+    node_bin = shutil.which('node')
+
+    def _assert_inline_js_ok(html_text, label):
+        scripts = re.findall(r'<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script>', html_text, re.S | re.I)
+        for idx, s in enumerate(scripts):
+            assert '{{' not in s, f'Raw Jinja {{ in script on {label}'
+            assert '{%' not in s, f'Raw Jinja {{% in script on {label}'
+            if node_bin:
+                with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as tf:
+                    tf.write(s)
+                    tname = tf.name
+                try:
+                    res = subprocess.run([node_bin, '--check', tname], capture_output=True, text=True)
+                    assert res.returncode == 0, f'JS syntax error on {label} script #{idx}: {res.stderr}'
+                finally:
+                    os.unlink(tname)
+
+    # Check static/ui.js and static/sw.js syntax with node --check
+    if node_bin:
+        for js_file in ('static/ui.js', 'static/sw.js'):
+            res = subprocess.run([node_bin, '--check', js_file], capture_output=True, text=True)
+            assert res.returncode == 0, f'JS syntax error in {js_file}: {res.stderr}'
+
+    with app.test_client() as anon:
+        # Logged-out GET / renders the FinAxis landing page (HTTP 200)
+        root_resp = anon.get('/')
+        assert root_resp.status_code == 200
+        root_html = root_resp.get_data(as_text=True)
+        assert 'FinAxis' in root_html
+        assert 'Master every rupee' in root_html
+        assert 'Launch Workspace' in root_html
+        assert 'FinSight' not in root_html
+        _assert_inline_js_ok(root_html, '/')
+
+        # Public landing preview & redesigned auth pages all return 200
+        for pub_path in ('/welcome', '/login', '/register', '/forgot-password'):
+            r = anon.get(pub_path)
+            assert r.status_code == 200, f'Expected 200 for {pub_path}, got {r.status_code}'
+            body = r.get_data(as_text=True)
+            assert 'FinSight' not in body
+            if pub_path != '/welcome':
+                assert 'auth-orb-badge' in body
+                assert 'auth-bg-grid' in body
+            _assert_inline_js_ok(body, pub_path)
+
+        # Static ui.js asset serves cleanly
+        ui_resp = anon.get('/static/ui.js')
+        assert ui_resp.status_code == 200
+        assert 'toggleSidebarCollapse' in ui_resp.get_data(as_text=True)
+
+        # Protected workspace routes MUST still redirect anonymous visitors to /login
+        for prot_path in ('/dashboard', '/expenses', '/budgets', '/health', '/insights', '/settings', '/quick-add'):
+            pr = anon.get(prot_path, follow_redirects=False)
+            assert pr.status_code == 302, f'Expected 302 redirect for {prot_path}, got {pr.status_code}'
+            assert '/login' in (pr.headers.get('Location') or '')
+
+    # Logged-in checks: GET / redirects to /dashboard, /welcome renders 200, all 24 routes return 200
+    with app.test_client() as client:
+        login_page = client.get('/login')
+        csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', login_page.get_data(as_text=True)).group(1)
+        lr = client.post('/login', data={
+            'csrf_token': csrf,
+            'email': 'user@personal.com',
+            'password': 'user123',
+            'role': 'user'
+        }, follow_redirects=False)
+        assert lr.status_code == 302
+
+        auth_root = client.get('/', follow_redirects=False)
+        assert auth_root.status_code == 302
+        assert '/dashboard' in (auth_root.headers.get('Location') or '')
+
+        welcome_auth = client.get('/welcome')
+        assert welcome_auth.status_code == 200
+        assert 'Open Workspace' in welcome_auth.get_data(as_text=True)
+
+        dash_resp = client.get('/dashboard')
+        assert dash_resp.status_code == 200
+        dash_html = dash_resp.get_data(as_text=True)
+        assert 'hero-sapphire-card' in dash_html
+        assert 'sidebar-collapse-btn' in dash_html
+        assert 'modal-signout' in dash_html
+        assert '/logout' in dash_html
+
+        all_auth_routes = (
+            '/dashboard', '/quick-add', '/expenses', '/income', '/budgets',
+            '/bills', '/history', '/insights', '/compare', '/copilot',
+            '/investments', '/goals', '/health', '/loans', '/accounts',
+            '/categories', '/reports', '/reports?view=digest', '/tax',
+            '/import', '/notifications', '/settings'
+        )
+        for route in all_auth_routes:
+            rr = client.get(route)
+            assert rr.status_code == 200, f'Authenticated route {route} returned {rr.status_code}'
+            r_html = rr.get_data(as_text=True)
+            assert 'FinSight' not in r_html, f'Leftover FinSight text on {route}'
+            _assert_inline_js_ok(r_html, route)
+
+
 if __name__ == '__main__':
     test_fintech_platform()
     test_monthly_and_yearly_numeric_parity()
@@ -1664,4 +1764,5 @@ if __name__ == '__main__':
     test_milestone4_copilot_tax_sync_pwa()
     test_milestone4_reporting_perf_security()
     test_quick_capture_small_expenses_and_photo_scanner()
+    test_obsidian_sapphire_redesign_and_landing()
     print("ALL TESTS PASSED")

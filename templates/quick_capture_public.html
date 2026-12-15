@@ -12,13 +12,30 @@
 >
   <header class="public-quick-header">
     <div class="brand-logo-wrap">
-      <img src="{{ url_for('static', filename='images/finaxis-icon.png') }}" alt="FinAxis Logo" class="brand-logo-img" />
+      <span class="finaxis-monogram" aria-hidden="true">F</span>
       <div class="brand-info">
-        <span class="brand-name">FinAxis Quick Capture</span>
+        <span class="brand-name" style="color:var(--text-primary);">FinAxis Quick Capture</span>
         <span class="brand-tagline">Write-only expense entry for {{ owner_first_name }} ({{ currency_code }})</span>
       </div>
     </div>
-    <span class="kpi-badge badge-success">Write-Only Mode</span>
+    <div style="display:flex; align-items:center; gap:8px;">
+      <button
+        type="button"
+        class="auth-utility-pill"
+        data-public-theme-toggle="1"
+        onclick="togglePublicTheme()"
+        aria-label="Toggle Light or Midnight Blue theme"
+      >
+        <span class="icon-moon" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </span>
+        <span class="icon-sun" style="display:none;" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/></svg>
+        </span>
+        <span class="theme-toggle-text">Midnight</span>
+      </button>
+      <span class="kpi-badge badge-success">Write-Only Mode</span>
+    </div>
   </header>
 
   <main class="public-quick-main">

@@ -5,91 +5,228 @@
 {% block content %}
 <div class="dashboard-content-grid">
 
-  <div class="dashboard-hero-banner">
-    <div class="dashboard-hero-top">
-      <div class="hero-text-block">
-        <h2 class="hero-title">Welcome back, {{ current_user.fullname }}!</h2>
-        <p class="hero-subtitle">
-          Here is a clear overview of your money for
-          <strong class="text-blue">
-            {% if current_user.is_shop_owner %}
-              {{ current_user.business_name or 'your store' }}
-            {% elif current_user.is_admin %}
-              {{ current_user.business_name or 'your organization' }}
-            {% else %}
-              your personal finances
-            {% endif %}
-          </strong>.
-        </p>
+  <div class="dash-welcome-bar">
+    <div class="hero-text-block">
+      <h2 class="dash-welcome-title">Welcome back, <em class="serif-accent">{{ current_user.fullname }}</em>!</h2>
+      <p class="dash-welcome-sub">
+        Live financial overview for
+        <strong class="text-blue">
+          {% if current_user.is_shop_owner %}
+            {{ current_user.business_name or 'your store' }}
+          {% elif current_user.is_admin %}
+            {{ current_user.business_name or 'your organization' }}
+          {% else %}
+            your personal vault
+          {% endif %}
+        </strong>.
+      </p>
+    </div>
+
+    <nav class="period-toggle-pill" aria-label="Choose summary time period">
+      <a href="{{ url_for('dashboard', period='month') }}" class="period-pill-btn {% if period == 'month' %}active{% endif %}">This Month</a>
+      <a href="{{ url_for('dashboard', period='year') }}" class="period-pill-btn {% if period == 'year' %}active{% endif %}">This Year</a>
+      <a href="{{ url_for('dashboard', period='all') }}" class="period-pill-btn {% if period == 'all' %}active{% endif %}">All Time</a>
+    </nav>
+  </div>
+
+  {% set total_accounts_bal = accounts|sum(attribute='balance') %}
+  <div class="dash-bento-hero">
+    <section class="hero-sapphire-card" aria-label="Primary Balance and Quick Actions">
+      <div class="sapphire-top-row">
+        <span class="sapphire-eyebrow">
+          {% if accounts %}
+            Total Account Balance &bull; {{ accounts|length }} {{ 'Account' if accounts|length == 1 else 'Accounts' }}
+          {% else %}
+            Net Cashflow Saved &bull; {{ period_label }}
+          {% endif %}
+        </span>
+        <span class="sapphire-scope-pill">{{ period_label }} &bull; {{ currency_code }}</span>
       </div>
 
-      <nav class="period-toggle-pill" aria-label="Choose summary time period">
-        <a href="{{ url_for('dashboard', period='month') }}" class="period-pill-btn {% if period == 'month' %}active{% endif %}">This Month</a>
-        <a href="{{ url_for('dashboard', period='year') }}" class="period-pill-btn {% if period == 'year' %}active{% endif %}">This Year</a>
-        <a href="{{ url_for('dashboard', period='all') }}" class="period-pill-btn {% if period == 'all' %}active{% endif %}">All Time</a>
-      </nav>
-    </div>
+      <div class="sapphire-figure-row">
+        <div class="sapphire-main-figure font-mono">
+          {{ format_money(total_accounts_bal if accounts else net_profit) }}
+        </div>
+        <span class="sapphire-delta-chip {% if operating_margin < 0 %}is-neg{% endif %} font-mono">
+          {% if operating_margin >= 0 %}&#8593;{% else %}&#8595;{% endif %} {{ operating_margin }}% Savings Rate
+        </span>
+      </div>
 
-    <div class="quick-action-bar">
-      <button type="button" class="btn-qa btn-qa-expense" onclick="openTransactionModal('expense')">
-        + Add Expense
-      </button>
-      <a href="{{ url_for('quick_add_page') }}" class="btn-qa btn-qa-scan">
-        &#128247; Snap Receipt / Quick Add
-      </a>
-      <button type="button" class="btn-qa btn-qa-income" onclick="openTransactionModal('income')">
-        + Add Income
-      </button>
-      <a href="{{ url_for('goals', new=1) }}" class="btn-qa btn-qa-goal">
-        + New Goal
-      </a>
-    </div>
+      <div class="sapphire-metrics-row">
+        <span class="sapphire-metric-pair">Showing: <strong>{{ period_label }}</strong></span>
+        <span class="sapphire-metric-pair">Currency: <strong class="font-mono">{{ currency_code }} ({{ currency_symbol }})</strong></span>
+        <span class="sapphire-metric-pair">Country: <strong>{{ current_user.country or 'India' }}</strong></span>
+        {% if current_user.total_income and current_user.total_income > 0 %}
+          <span class="sapphire-metric-pair">Annual Income: <strong class="font-mono">{{ format_money(current_user.total_income) }}</strong></span>
+        {% endif %}
+      </div>
 
-    <div class="dash-quick-spend-strip" aria-label="1-Tap Quick Small Expenses">
-      <div class="dash-qs-top">
-        <span class="dash-qs-label">1-Tap Small Spend:</span>
-        <div class="dash-qs-chips">
-          {% for p in quick_spend_presets %}
-            <button
-              type="button"
-              class="dash-qs-chip"
-              data-title="{{ p.title }}"
-              data-category="{{ p.category }}"
-              data-amount="{{ p.amount }}"
-              data-mode="{{ p.mode }}"
-              onclick="openDashQuickChip(this)"
-            >
-              <span>{{ p.label }}</span>
-              <strong class="font-mono">{{ format_money(p.amount) }}</strong>
-            </button>
-          {% endfor %}
+      <div class="sapphire-actions-row">
+        <button type="button" class="btn-sapphire-glass btn-sapphire-primary" onclick="openTransactionModal('expense')">
+          + Add Expense
+        </button>
+        <a href="{{ url_for('quick_add_page') }}" class="btn-sapphire-glass">
+          &#128247; Quick Add
+        </a>
+        <button type="button" class="btn-sapphire-glass" onclick="openTransactionModal('income')">
+          + Income
+        </button>
+        <a href="{{ url_for('accounts') }}" class="btn-sapphire-glass">
+          &#8646; Transfer
+        </a>
+        <a href="{{ url_for('import_csv_page') }}" class="btn-sapphire-glass">
+          Import CSV
+        </a>
+        <a href="{{ url_for('reports', period=period) }}" class="btn-sapphire-glass">
+          Reports
+        </a>
+        <a href="{{ url_for('goals', new=1) }}" class="btn-sapphire-glass">
+          + Goal
+        </a>
+      </div>
+    </section>
+
+    <div class="dash-kpi-quad">
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <div>
+            <span class="kpi-label">Total Income (Money In)</span>
+            <div class="kpi-period-tag">{{ period_label }}</div>
+          </div>
+          <span class="kpi-icon-pill icon-inflow">&#8593;</span>
+        </div>
+        <div class="kpi-figure text-blue font-mono">{{ format_money(total_income) }}</div>
+        <div class="kpi-mini-bars" aria-hidden="true">
+          <span class="kpi-mini-bar" style="height:45%;"></span>
+          <span class="kpi-mini-bar" style="height:60%;"></span>
+          <span class="kpi-mini-bar" style="height:52%;"></span>
+          <span class="kpi-mini-bar" style="height:78%;"></span>
+          <span class="kpi-mini-bar bar-peak" style="height:95%;"></span>
+        </div>
+        <div class="kpi-sub">
+          {% if income_delta %}
+            <span class="{% if income_delta.has_prev and income_delta.is_positive %}kpi-badge-positive{% elif income_delta.has_prev %}kpi-badge-negative{% else %}kpi-badge-neutral{% endif %}">{{ income_delta.text }}</span>
+          {% else %}
+            <span class="kpi-badge-neutral">{{ income_count }} {{ 'entry' if income_count == 1 else 'entries' }}</span>
+          {% endif %}
         </div>
       </div>
 
-      <form method="POST" action="{{ url_for('quick_add_save') }}" id="dash-qs-confirm-form" class="dash-qs-inline-form" style="display:none;">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <input type="hidden" name="next" value="{{ url_for('dashboard', period=period) }}" />
-        <input type="hidden" id="dqs-category" name="category" value="Cafe & Coffee" />
-        <input type="hidden" id="dqs-mode" name="payment_mode" value="UPI" />
-        <input type="text" id="dqs-title" name="title" class="field-input dash-qs-input" placeholder="Item" required aria-label="Quick expense title" />
-        <input type="number" step="0.01" min="0.01" id="dqs-amount" name="amount" class="field-input font-mono dash-qs-amt" required aria-label="Quick expense amount" />
-        <span id="dqs-cat-pill" class="tag-category">Cafe &amp; Coffee</span>
-        <button type="submit" class="btn-action-primary btn-sm">Save Now</button>
-        <button type="button" class="btn-secondary btn-sm" onclick="closeDashQuickChip()">Cancel</button>
-      </form>
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <div>
+            <span class="kpi-label">Total Expenses (Money Spent)</span>
+            <div class="kpi-period-tag">{{ period_label }}</div>
+          </div>
+          <span class="kpi-icon-pill icon-outflow">&#8595;</span>
+        </div>
+        <div class="kpi-figure text-dark font-mono">{{ format_money(total_expense) }}</div>
+        <div class="kpi-mini-bars" aria-hidden="true">
+          <span class="kpi-mini-bar" style="height:70%;"></span>
+          <span class="kpi-mini-bar" style="height:58%;"></span>
+          <span class="kpi-mini-bar bar-peak" style="height:82%;"></span>
+          <span class="kpi-mini-bar" style="height:64%;"></span>
+          <span class="kpi-mini-bar" style="height:54%;"></span>
+        </div>
+        <div class="kpi-sub">
+          <span class="kpi-badge-neutral">{{ spend_pct }}%</span>
+          <span>of your income spent</span>
+          {% if expense_delta and expense_delta.has_prev %}
+            <span>&bull; {{ expense_delta.text }}</span>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <div>
+            <span class="kpi-label">Money Remaining (Saved)</span>
+            <div class="kpi-period-tag">{{ period_label }} &bull; Income &minus; Expenses</div>
+          </div>
+          <span class="kpi-icon-pill icon-savings">&#9670;</span>
+        </div>
+        <div class="kpi-figure {% if net_profit >= 0 %}text-green{% else %}text-danger{% endif %} font-mono">
+          {{ format_money(net_profit) }}
+        </div>
+        <div class="kpi-mini-bars" aria-hidden="true">
+          <span class="kpi-mini-bar" style="height:38%;"></span>
+          <span class="kpi-mini-bar" style="height:55%;"></span>
+          <span class="kpi-mini-bar" style="height:68%;"></span>
+          <span class="kpi-mini-bar" style="height:76%;"></span>
+          <span class="kpi-mini-bar bar-peak" style="height:92%;"></span>
+        </div>
+        <div class="kpi-sub">
+          <span class="{% if operating_margin >= 0 %}kpi-badge-positive{% else %}kpi-badge-negative{% endif %}">{{ operating_margin }}%</span>
+          <span>{% if net_profit >= 0 %}remaining after expenses{% else %}spent above income{% endif %}</span>
+        </div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <div>
+            <span class="kpi-label">
+              Budget Remaining
+              <button type="button" class="help-tip" data-tip="Calculated automatically as Budget Limit minus actual expenses matching each budget category." aria-label="What is Budget Remaining">?</button>
+            </span>
+            <div class="kpi-period-tag">{{ budget_scope_label }}</div>
+          </div>
+          <span class="kpi-icon-pill icon-budget">&#37;</span>
+        </div>
+        <div class="kpi-figure {% if budget_variance >= 0 %}text-green{% else %}text-danger{% endif %} font-mono">
+          {% if budget_variance >= 0 %}{{ format_money(budget_variance) }}{% else %}-{{ format_money(budget_variance|abs) }}{% endif %}
+        </div>
+        <div class="kpi-mini-bars" aria-hidden="true">
+          <span class="kpi-mini-bar" style="height:52%;"></span>
+          <span class="kpi-mini-bar" style="height:62%;"></span>
+          <span class="kpi-mini-bar" style="height:50%;"></span>
+          <span class="kpi-mini-bar bar-peak" style="height:78%;"></span>
+          <span class="kpi-mini-bar" style="height:68%;"></span>
+        </div>
+        <div class="kpi-sub">
+          {% if is_yearly_budget_scope and total_budget_spent == 0 and total_expense > 0 %}
+            <span class="kpi-badge-neutral">0% yearly-cap used</span>
+            <span>No yearly-category expenses yet &bull; All {{ current_year_key }} spending: {{ format_money(total_expense) }}</span>
+          {% else %}
+            <span class="{% if budget_variance >= 0 %}kpi-badge-neutral{% else %}kpi-badge-negative{% endif %}">{{ budget_utilization }}% used</span>
+            <span>{{ format_money(total_budget_spent) }} spent of {{ format_money(total_allocated) }}</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="dash-quick-spend-strip" aria-label="1-Tap Quick Small Expenses">
+    <div class="dash-qs-top">
+      <span class="dash-qs-label">1-Tap Small Spend:</span>
+      <div class="dash-qs-chips">
+        {% for p in quick_spend_presets %}
+          <button
+            type="button"
+            class="dash-qs-chip"
+            data-title="{{ p.title }}"
+            data-category="{{ p.category }}"
+            data-amount="{{ p.amount }}"
+            data-mode="{{ p.mode }}"
+            onclick="openDashQuickChip(this)"
+          >
+            <span>{{ p.label }}</span>
+            <strong class="font-mono">{{ format_money(p.amount) }}</strong>
+          </button>
+        {% endfor %}
+      </div>
     </div>
 
-    <div class="hero-profile-summary">
-      <div class="profile-tag-item"><strong>Showing:</strong> <span class="period-scope-pill">{{ period_label }}</span></div>
-      <span class="hero-divider">&bull;</span>
-      <div class="profile-tag-item"><strong>Currency:</strong> <span class="badge-curr">{{ currency_code }} ({{ currency_symbol }})</span></div>
-      <span class="hero-divider">&bull;</span>
-      <div class="profile-tag-item"><strong>Country:</strong> {{ current_user.country or 'India' }}</div>
-      {% if current_user.total_income and current_user.total_income > 0 %}
-        <span class="hero-divider">&bull;</span>
-        <div class="profile-tag-item"><strong>Expected Annual Income (Profile):</strong> <span class="font-mono font-bold text-blue">{{ format_money(current_user.total_income) }}</span></div>
-      {% endif %}
-    </div>
+    <form method="POST" action="{{ url_for('quick_add_save') }}" id="dash-qs-confirm-form" class="dash-qs-inline-form" style="display:none;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <input type="hidden" name="next" value="{{ url_for('dashboard', period=period) }}" />
+      <input type="hidden" id="dqs-category" name="category" value="Cafe & Coffee" />
+      <input type="hidden" id="dqs-mode" name="payment_mode" value="UPI" />
+      <input type="text" id="dqs-title" name="title" class="field-input dash-qs-input" placeholder="Item" required aria-label="Quick expense title" />
+      <input type="number" step="0.01" min="0.01" id="dqs-amount" name="amount" class="field-input font-mono dash-qs-amt" required aria-label="Quick expense amount" />
+      <span id="dqs-cat-pill" class="tag-category">Cafe &amp; Coffee</span>
+      <button type="submit" class="btn-action-primary btn-sm">Save Now</button>
+      <button type="button" class="btn-secondary btn-sm" onclick="closeDashQuickChip()">Cancel</button>
+    </form>
   </div>
 
   {% if budget_alerts %}
@@ -182,86 +319,6 @@
           <strong>Plan &amp; Review History</strong>
           <p>Create targets on <a href="{{ url_for('goals') }}">Goals</a> and review any year or month on <a href="{{ url_for('history') }}">History</a>.</p>
         </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="kpi-cards-grid">
-    <div class="kpi-card">
-      <div class="kpi-top">
-        <div>
-          <span class="kpi-label">Total Income (Money In)</span>
-          <div class="kpi-period-tag">{{ period_label }}</div>
-        </div>
-        <span class="kpi-icon-pill icon-inflow">&#8593;</span>
-      </div>
-      <div class="kpi-figure text-blue font-mono">{{ format_money(total_income) }}</div>
-      <div class="kpi-sub">
-        {% if income_delta %}
-          <span class="{% if income_delta.has_prev and income_delta.is_positive %}kpi-badge-positive{% elif income_delta.has_prev %}kpi-badge-negative{% else %}kpi-badge-neutral{% endif %}">{{ income_delta.text }}</span>
-        {% else %}
-          <span class="kpi-badge-neutral">{{ income_count }} {{ 'entry' if income_count == 1 else 'entries' }}</span>
-        {% endif %}
-      </div>
-    </div>
-
-    <div class="kpi-card">
-      <div class="kpi-top">
-        <div>
-          <span class="kpi-label">Total Expenses (Money Spent)</span>
-          <div class="kpi-period-tag">{{ period_label }}</div>
-        </div>
-        <span class="kpi-icon-pill icon-outflow">&#8595;</span>
-      </div>
-      <div class="kpi-figure text-dark font-mono">{{ format_money(total_expense) }}</div>
-      <div class="kpi-sub">
-        <span class="kpi-badge-neutral">{{ spend_pct }}%</span>
-        <span>of your income spent</span>
-        {% if expense_delta and expense_delta.has_prev %}
-          <span>&bull; {{ expense_delta.text }}</span>
-        {% endif %}
-      </div>
-    </div>
-
-    <div class="kpi-card">
-      <div class="kpi-top">
-        <div>
-          <span class="kpi-label">Money Remaining (Saved)</span>
-          <div class="kpi-period-tag">{{ period_label }} &bull; Income &minus; Expenses</div>
-        </div>
-        <span class="kpi-icon-pill icon-savings">&#9670;</span>
-      </div>
-      <div class="kpi-figure {% if net_profit >= 0 %}text-green{% else %}text-danger{% endif %} font-mono">
-        {{ format_money(net_profit) }}
-      </div>
-      <div class="kpi-sub">
-        <span class="{% if operating_margin >= 0 %}kpi-badge-positive{% else %}kpi-badge-negative{% endif %}">{{ operating_margin }}%</span>
-        <span>{% if net_profit >= 0 %}remaining after all expenses{% else %}spent above your income{% endif %}</span>
-      </div>
-    </div>
-
-    <div class="kpi-card">
-      <div class="kpi-top">
-        <div>
-          <span class="kpi-label">
-            Budget Remaining
-            <button type="button" class="help-tip" data-tip="Calculated automatically as Budget Limit minus actual expenses matching each budget category." aria-label="What is Budget Remaining">?</button>
-          </span>
-          <div class="kpi-period-tag">{{ budget_scope_label }}</div>
-        </div>
-        <span class="kpi-icon-pill icon-budget">&#37;</span>
-      </div>
-      <div class="kpi-figure {% if budget_variance >= 0 %}text-green{% else %}text-danger{% endif %} font-mono">
-        {% if budget_variance >= 0 %}{{ format_money(budget_variance) }}{% else %}-{{ format_money(budget_variance|abs) }}{% endif %}
-      </div>
-      <div class="kpi-sub">
-        {% if is_yearly_budget_scope and total_budget_spent == 0 and total_expense > 0 %}
-          <span class="kpi-badge-neutral">0% yearly-cap used</span>
-          <span>No yearly-category expenses yet &bull; All {{ current_year_key }} spending: {{ format_money(total_expense) }}</span>
-        {% else %}
-          <span class="{% if budget_variance >= 0 %}kpi-badge-neutral{% else %}kpi-badge-negative{% endif %}">{{ budget_utilization }}% used</span>
-          <span>{{ format_money(total_budget_spent) }} spent of {{ format_money(total_allocated) }}</span>
-        {% endif %}
       </div>
     </div>
   </div>
@@ -489,8 +546,8 @@
     } catch (e) {}
 
     var isDark = document.documentElement.dataset.theme === 'dark';
-    var gridColor = isDark ? '#1f2937' : '#f1f5f9';
-    var textColor = isDark ? '#94a3b8' : '#64748b';
+    var gridColor = isDark ? 'rgba(96, 165, 250, 0.12)' : 'rgba(15, 23, 62, 0.07)';
+    var textColor = isDark ? '#94a3c8' : '#5c6c8e';
 
     var donutCtx = document.getElementById('expenseDonutChart');
     if (donutCtx) {
@@ -507,7 +564,7 @@
             data: dData,
             backgroundColor: dColors,
             borderWidth: 2,
-            borderColor: isDark ? '#111827' : '#ffffff'
+            borderColor: isDark ? '#0d1736' : '#ffffff'
           }]
         },
         options: {

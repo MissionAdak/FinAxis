@@ -1,0 +1,249 @@
+{% extends "base.html" %}
+{% block title %}FinAxis — Modern Personal &amp; Business Finance{% endblock %}
+{% block body_class %}landing-body{% endblock %}
+
+{% block body %}
+<div class="landing-nav-wrap">
+  <header class="landing-nav">
+    <a href="{{ url_for('index') }}" class="landing-brand">
+      <span class="finaxis-monogram finaxis-monogram-sm" aria-hidden="true">F</span>
+      <span>FinAxis</span>
+    </a>
+
+    <nav class="landing-nav-links" aria-label="Landing sections">
+      <a href="#features">Features</a>
+      <a href="#intelligence">Intelligence</a>
+      <a href="#security">Security</a>
+      <a href="#workflow">Workflow</a>
+    </nav>
+
+    <div class="landing-nav-actions">
+      <button
+        type="button"
+        class="auth-utility-pill"
+        data-public-theme-toggle="1"
+        onclick="togglePublicTheme()"
+        aria-label="Toggle Light or Midnight Blue theme"
+      >
+        <span class="icon-moon" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </span>
+        <span class="icon-sun" style="display:none;" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
+        </span>
+        <span class="theme-toggle-text">Midnight</span>
+      </button>
+
+      {% if current_user.is_authenticated %}
+        <a href="{{ url_for('dashboard') }}" class="btn-primary btn-sm" style="padding:9px 18px; text-decoration:none;">Open Workspace &rarr;</a>
+      {% else %}
+        <a href="{{ url_for('login') }}" class="btn-secondary btn-sm" style="padding:9px 16px; text-decoration:none;">Sign In</a>
+        <a href="{{ url_for('register') }}" class="btn-primary btn-sm" style="padding:9px 18px; text-decoration:none;">Get Started Free</a>
+      {% endif %}
+    </div>
+  </header>
+</div>
+
+<main class="landing-container">
+  <section class="landing-hero">
+    <div>
+      <div class="landing-hero-badge">
+        <span class="topbar-live-dot" aria-hidden="true"></span>
+        <span>Obsidian-Sapphire Workspace &bull; 20 Global Currencies</span>
+      </div>
+      <h1 class="landing-hero-title">
+        Master every rupee with <em class="serif-accent">clarity</em>
+      </h1>
+      <p class="landing-hero-sub">
+        FinAxis unifies daily expenses, live transaction-driven budgets, investments, savings goals, CIBIL &amp; 5-pillar health scores, 1-photo receipt auto-entry, loans, and tax planning inside one calm, zero-API-key financial vault.
+      </p>
+
+      <div class="landing-hero-ctas">
+        {% if current_user.is_authenticated %}
+          <a href="{{ url_for('dashboard') }}" class="btn-primary btn-landing-cta">
+            Launch Workspace &rarr;
+          </a>
+        {% else %}
+          <a href="{{ url_for('register') }}" class="btn-primary btn-landing-cta">
+            Launch Workspace &rarr;
+          </a>
+          <a href="{{ url_for('login') }}" class="btn-secondary btn-landing-cta">
+            Explore Live Demo
+          </a>
+        {% endif %}
+      </div>
+
+      <div class="landing-trust-strip">
+        <span class="landing-trust-item">&#10003; Zero API Keys</span>
+        <span class="landing-trust-item">&bull;</span>
+        <span class="landing-trust-item">&#10003; Bank-Grade CSRF &amp; Auth</span>
+        <span class="landing-trust-item">&bull;</span>
+        <span class="landing-trust-item">&#10003; Light &amp; Midnight Blue</span>
+      </div>
+    </div>
+
+    <div class="landing-showcase-stage" aria-label="FinAxis interactive interface preview">
+      <div class="landing-showcase-deck">
+        <div class="showcase-sapphire-tile">
+          <div class="sapphire-top-row">
+            <span class="sapphire-eyebrow">FinAxis Vault &bull; Multi-Account Overview</span>
+            <span class="sapphire-scope-pill">Interactive Preview</span>
+          </div>
+          <div style="margin-top:14px;">
+            <div class="font-mono" style="font-size:30px; font-weight:800; letter-spacing:-0.03em;">&#8377;14,82,450.00</div>
+            <div style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span class="sapphire-delta-chip">&#8593; +28.4% Savings Rate</span>
+              <span style="font-size:12px; color:#bfdbfe;">Live Budgets &bull; Real SQLite Ledger</span>
+            </div>
+          </div>
+          <div style="margin-top:16px; display:flex; gap:8px; flex-wrap:wrap;">
+            <span class="btn-sapphire-glass" style="padding:5px 10px; font-size:11.5px;">+ Quick Add</span>
+            <span class="btn-sapphire-glass" style="padding:5px 10px; font-size:11.5px;">Transfer</span>
+            <span class="btn-sapphire-glass" style="padding:5px 10px; font-size:11.5px;">PDF &amp; Excel</span>
+          </div>
+        </div>
+
+        <div class="showcase-glass-tile">
+          <span class="text-xs font-bold text-muted" style="text-transform:uppercase; letter-spacing:0.08em;">Cash Flow Pulse</span>
+          <strong style="font-size:15px; color:var(--text-primary);">6-Month Income vs. Spend</strong>
+          <svg class="showcase-sparkline" viewBox="0 0 220 68" fill="none" aria-hidden="true">
+            <path d="M6 54 C 42 48, 64 26, 98 30 C 132 34, 162 14, 214 10" stroke="#4f46e5" stroke-width="3" stroke-linecap="round"/>
+            <path d="M6 60 C 44 58, 72 46, 108 49 C 144 52, 174 38, 214 34" stroke="#34d399" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="4 4"/>
+          </svg>
+        </div>
+
+        <div class="showcase-glass-tile" style="text-align:center;">
+          <span class="text-xs font-bold text-muted" style="text-transform:uppercase; letter-spacing:0.08em;">Health &amp; CIBIL</span>
+          <div class="showcase-cibil-arc font-mono">782</div>
+          <span class="text-xs font-bold text-green">Grade A &bull; Excellent Band</span>
+        </div>
+      </div>
+
+      <div class="showcase-floating-pill">
+        <span class="finaxis-monogram finaxis-monogram-sm" aria-hidden="true">&#128247;</span>
+        <div>
+          <div style="font-size:12px; font-weight:700;">1-Photo Receipt Auto-Entry</div>
+          <div style="font-size:10.5px; color:#bfdbfe;">In-browser OCR &bull; Auto-Budget Sync</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" class="landing-section">
+    <div class="landing-section-head">
+      <span class="landing-section-eyebrow">BUILT FOR REAL FINANCES</span>
+      <h2 class="landing-section-title">Everything your money needs, <em class="serif-accent">unified</em></h2>
+      <p class="landing-section-sub">Six real, interconnected FinAxis modules powered strictly by your live ledger — zero dummy charts, zero external API keys required.</p>
+    </div>
+
+    <div class="landing-bento-grid" id="intelligence">
+      <article class="landing-bento-card">
+        <div class="landing-bento-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+        </div>
+        <h3>5-Pillar Health &amp; CIBIL Engine</h3>
+        <p>Deterministic 0–100 Overall Health Score, Saving &amp; Investment Scores, and 300–900 CIBIL Estimator with 6-month history and point-impact actions.</p>
+      </article>
+
+      <article class="landing-bento-card">
+        <div class="landing-bento-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>
+        </div>
+        <h3>Smart Insights &amp; 50/30/20 Coaching</h3>
+        <p>Automatic spending anomaly alerts, weekday vs. weekend analysis, recurring subscription detection, and one-click personalized budget limits.</p>
+      </article>
+
+      <article class="landing-bento-card">
+        <div class="landing-bento-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        </div>
+        <h3>Investments &amp; Compound Goal Planner</h3>
+        <p>Track multi-asset holdings with live return benchmarks, SIP/Lumpsum calculator linked directly to your real savings goals, and target mix rebalancing.</p>
+      </article>
+
+      <article class="landing-bento-card">
+        <div class="landing-bento-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+        </div>
+        <h3>1-Photo Receipt &amp; No-Login Quick Capture</h3>
+        <p>Snap coffee bills or UPI screenshots using 100% browser-local Tesseract OCR, tap 1-tap small-spend presets, or use your revocable write-only capture link.</p>
+      </article>
+
+      <article class="landing-bento-card">
+        <div class="landing-bento-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
+        </div>
+        <h3>Transfers, CSV Import, Bills &amp; Loans</h3>
+        <p>Move funds between accounts without distorting P&amp;L, bulk-import bank CSVs with auto-categorization, track recurring bill calendars, and compare Snowball vs. Avalanche EMI payoff.</p>
+      </article>
+
+      <article class="landing-bento-card">
+        <div class="landing-bento-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        </div>
+        <h3>Tax / GST Estimator &amp; Executive Reports</h3>
+        <p>Compare Old vs. New Tax Regimes for personal accounts, estimate Output GST &amp; ITC for Shop Owners, and export executive PDF, Excel (.xlsx), and CSV reports.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="security" class="landing-section" style="padding-top:20px;">
+    <div class="landing-section-head">
+      <span class="landing-section-eyebrow">SECURITY &amp; PRIVACY FIRST</span>
+      <h2 class="landing-section-title">Engineered like a private <em class="serif-accent">vault</em></h2>
+      <p class="landing-section-sub">Strict CSRF verification on every write, role-isolated data ownership, atomic SQL balance guardrails, and write-only quick capture tokens you can revoke in one click.</p>
+    </div>
+  </section>
+
+  <section id="workflow" class="landing-section" style="padding-top:12px;">
+    <div class="landing-section-head">
+      <span class="landing-section-eyebrow">HOW IT WORKS</span>
+      <h2 class="landing-section-title">From receipt to clarity in <em class="serif-accent">3 steps</em></h2>
+    </div>
+
+    <div class="landing-steps-grid">
+      <div class="landing-step-card">
+        <span class="landing-step-num">1</span>
+        <h3 style="font-size:17px; font-weight:800; margin-bottom:8px;">Capture Effortlessly</h3>
+        <p class="text-sm text-muted" style="line-height:1.6;">Log expenses in one tap, snap a photo receipt, paste natural English into Smart Copilot, or import an entire bank CSV statement.</p>
+      </div>
+      <div class="landing-step-card">
+        <span class="landing-step-num">2</span>
+        <h3 style="font-size:17px; font-weight:800; margin-bottom:8px;">Automate Budgets &amp; Alerts</h3>
+        <p class="text-sm text-muted" style="line-height:1.6;">Every transaction updates live monthly &amp; yearly budgets, account balances, spending anomalies, and due-bill reminders in real time.</p>
+      </div>
+      <div class="landing-step-card">
+        <span class="landing-step-num">3</span>
+        <h3 style="font-size:17px; font-weight:800; margin-bottom:8px;">Grow &amp; Export Anytime</h3>
+        <p class="text-sm text-muted" style="line-height:1.6;">Watch your Health &amp; CIBIL scores climb, model investment returns toward goals, and download clean PDF or multi-sheet Excel reports.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="landing-cta-banner">
+    <h2>Ready to unlock your <em class="serif-accent" style="color:#93c5fd;">FinAxis</em> vault?</h2>
+    <p>Start with a clean personal or shop-owner workspace in under 30 seconds, or sign in with a built-in demo account to explore immediately.</p>
+    <div style="display:flex; align-items:center; justify-content:center; gap:12px; flex-wrap:wrap;">
+      {% if current_user.is_authenticated %}
+        <a href="{{ url_for('dashboard') }}" class="btn-sapphire-glass btn-sapphire-primary btn-landing-cta">Go to Dashboard &rarr;</a>
+      {% else %}
+        <a href="{{ url_for('register') }}" class="btn-sapphire-glass btn-sapphire-primary btn-landing-cta">Create Free Account &rarr;</a>
+        <a href="{{ url_for('login') }}" class="btn-sapphire-glass btn-landing-cta">Sign In to Existing Vault</a>
+      {% endif %}
+    </div>
+  </section>
+
+  <footer class="landing-footer">
+    <div style="display:flex; align-items:center; gap:10px;">
+      <span class="finaxis-monogram finaxis-monogram-sm" aria-hidden="true">F</span>
+      <span><strong style="color:var(--text-primary);">FinAxis</strong> &mdash; Obsidian-Sapphire Personal &amp; Business Finance Suite</span>
+    </div>
+    <div class="landing-footer-links">
+      <a href="{{ url_for('login') }}">Sign In</a>
+      <a href="{{ url_for('register') }}">Register</a>
+      <a href="{{ url_for('forgot_password') }}">Reset Password</a>
+      <a href="#features">Features</a>
+    </div>
+  </footer>
+</main>
+{% endblock %}

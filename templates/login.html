@@ -1,164 +1,120 @@
 {% extends "base.html" %}
 {% block title %}Sign In — FinAxis Finance Management{% endblock %}
+{% block body_class %}auth-body{% endblock %}
 
 {% block body %}
-<div class="page-wrapper">
+<div class="auth-stage">
+  {% include "_auth_backdrop.html" %}
 
-  <aside class="brand-panel">
-    <div class="brand-inner">
-      <div class="brand-logo">
-        <img src="{{ url_for('static', filename='images/finaxis-icon.png') }}" alt="FinAxis Logo" class="auth-logo-img" />
-        <div class="logo-meta">
-          <span class="logo-text">FinAxis</span>
-          <span class="logo-subtext">Simple Money Tracker</span>
-        </div>
-      </div>
-      <h2 class="brand-headline">A clear, calm view of all your money in one place.</h2>
-      <p class="brand-sub">Track daily expenses, income, monthly budgets, investments, and savings goals across 20 world currencies.</p>
-      
-      <div class="brand-features">
-        <div class="feature-item">
-          <span class="feature-icon">&#10003;</span>
-          <div>
-            <strong>Role-Based Accounts</strong>
-            <span>Sign in securely to your personal, shop owner, or admin workspace.</span>
-          </div>
-        </div>
-        <div class="feature-item">
-          <span class="feature-icon">&#10003;</span>
-          <div>
-            <strong>20 World Currencies</strong>
-            <span>Switch effortlessly between INR, USD, EUR, GBP, JPY, and 15 more.</span>
-          </div>
-        </div>
-        <div class="feature-item">
-          <span class="feature-icon">&#10003;</span>
-          <div>
-            <strong>Smart Budget Alerts</strong>
-            <span>Get clear warnings before you overspend on any category.</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="brand-badges">
-        <div class="badge"><span class="badge-dot"></span> Encrypted Session Token</div>
-        <div class="badge"><span class="badge-dot"></span> Audit Trail Logging</div>
-      </div>
+  <main class="auth-glass-card">
+    <div class="auth-orb-badge" aria-hidden="true">
+      <span class="finaxis-monogram">F</span>
     </div>
-  </aside>
 
-  <main class="form-panel">
-    <div class="form-card">
-
-      <div class="form-header">
-        <div class="platform-tag">FinAxis Portal Authentication</div>
-        <h1 class="form-title">Sign in to your account</h1>
-        <p class="form-subtitle">Select your login role and enter your registered credentials.</p>
+    <div class="auth-card-head">
+      <div class="auth-status-chip">
+        <span class="topbar-live-dot" aria-hidden="true"></span>
+        <span>FinAxis Secure Portal</span>
       </div>
+      <span class="auth-eyebrow">WELCOME BACK</span>
+      <h1 class="auth-heading">Sign in to your <em class="serif-accent">vault</em></h1>
+      <p class="auth-sub">Select your workspace role and enter your credentials to continue.</p>
+    </div>
 
-      {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-          {% for category, message in messages %}
-            <div class="alert alert-{{ category }}">
-              <span class="alert-icon">{% if category == 'danger' %}&#33;{% else %}&#10003;{% endif %}</span>
-              <span>{{ message }}</span>
-            </div>
-          {% endfor %}
-        {% endif %}
-      {% endwith %}
-
-      <form method="POST" action="{{ url_for('login') }}" novalidate>
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}"/>
-        <input type="hidden" name="next" value="{{ request.args.get('next', '') }}"/>
-
-        <div class="field-group">
-          <span class="field-label">Select Type of Login</span>
-          <div class="login-type-selector">
-            <label class="login-type-opt">
-              <input type="radio" name="role" value="user" {% if selected_role == 'user' or not selected_role %}checked{% endif %}>
-              <span class="login-type-btn">Standard User</span>
-            </label>
-            <label class="login-type-opt">
-              <input type="radio" name="role" value="shop_owner" {% if selected_role == 'shop_owner' %}checked{% endif %}>
-              <span class="login-type-btn">Shop Owner</span>
-            </label>
-            <label class="login-type-opt">
-              <input type="radio" name="role" value="admin" {% if selected_role == 'admin' %}checked{% endif %}>
-              <span class="login-type-btn">Administrator</span>
-            </label>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="alert alert-{{ category }}">
+            <span class="alert-icon">{% if category == 'danger' %}&#33;{% else %}&#10003;{% endif %}</span>
+            <span>{{ message }}</span>
           </div>
-          <span class="field-hint">Choose the account type corresponding to your registered credentials.</span>
-        </div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
 
-        <div class="field-group">
-          <label for="email" class="field-label">Email Address</label>
-          <input
-            type="email"
-            id="email"
-            name="email"
-            class="field-input"
-            placeholder="name@company.com"
-            value="{{ email }}"
-            autocomplete="email"
-            required
-          />
-        </div>
+    <form method="POST" action="{{ url_for('login') }}" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"/>
+      <input type="hidden" name="next" value="{{ request.args.get('next', '') }}"/>
 
-        <div class="field-group">
-          <div class="field-label-row">
-            <label for="password" class="field-label">Password</label>
-            <a href="{{ url_for('forgot_password') }}" class="forgot-link">Forgot password?</a>
-          </div>
-          <div class="input-wrapper">
-            <input
-              type="password"
-              id="password"
-              name="password"
-              class="field-input"
-              placeholder="Enter your password"
-              autocomplete="current-password"
-              required
-            />
-            <button type="button" class="toggle-pw" onclick="togglePw('password', this)" aria-label="Toggle password view">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                <circle cx="12" cy="12" r="3"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        <div class="field-group field-row">
-          <label class="checkbox-label">
-            <input type="checkbox" name="remember_me" id="remember_me" checked />
-            <span class="checkbox-custom"></span>
-            Keep session active for 30 days
+      <div class="field-group">
+        <span class="field-label">Workspace Role</span>
+        <div class="login-type-selector">
+          <label class="login-type-opt">
+            <input type="radio" name="role" value="user" {% if selected_role == 'user' or not selected_role %}checked{% endif %}>
+            <span class="login-type-btn">Standard User</span>
+          </label>
+          <label class="login-type-opt">
+            <input type="radio" name="role" value="shop_owner" {% if selected_role == 'shop_owner' %}checked{% endif %}>
+            <span class="login-type-btn">Shop Owner</span>
+          </label>
+          <label class="login-type-opt">
+            <input type="radio" name="role" value="admin" {% if selected_role == 'admin' %}checked{% endif %}>
+            <span class="login-type-btn">Administrator</span>
           </label>
         </div>
+      </div>
 
-        <button type="submit" class="btn-primary">Sign In to FinAxis</button>
+      <div class="field-group">
+        <label for="email" class="field-label">Email Address</label>
+        <input
+          type="email"
+          id="email"
+          name="email"
+          class="field-input"
+          placeholder="name@company.com"
+          value="{{ email }}"
+          autocomplete="email"
+          required
+        />
+      </div>
 
-      </form>
+      <div class="field-group">
+        <div class="field-label-row">
+          <label for="password" class="field-label">Password</label>
+          <a href="{{ url_for('forgot_password') }}" class="forgot-link">Forgot password?</a>
+        </div>
+        <div class="input-wrapper">
+          <input
+            type="password"
+            id="password"
+            name="password"
+            class="field-input"
+            placeholder="Enter your password"
+            autocomplete="current-password"
+            required
+          />
+          <button type="button" class="toggle-pw" onclick="togglePw('password', this)" aria-label="Toggle password view">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
+      </div>
 
-      <p class="form-footer-link">
-        Need a new workspace? <a href="{{ url_for('register') }}">Create an account here</a>
-      </p>
+      <div class="field-group field-row">
+        <label class="checkbox-label">
+          <input type="checkbox" name="remember_me" id="remember_me" checked />
+          <span class="checkbox-custom"></span>
+          Keep session active for 30 days
+        </label>
+      </div>
 
-    </div>
+      <button type="submit" class="btn-primary">Unlock Workspace &rarr;</button>
+    </form>
+
+    <details class="auth-demo-details">
+      <summary class="auth-demo-summary">Explore Demo Workspaces (Quick Fill)</summary>
+      <div class="auth-demo-chips">
+        <button type="button" class="auth-demo-chip" onclick="fillDemoLogin('user@personal.com', 'user123', 'user')">Personal User</button>
+        <button type="button" class="auth-demo-chip" onclick="fillDemoLogin('shop@metrostore.com', 'shop123', 'shop_owner')">Shop Owner</button>
+        <button type="button" class="auth-demo-chip" onclick="fillDemoLogin('admin@finance.com', 'admin123', 'admin')">Administrator</button>
+      </div>
+    </details>
+
+    <p class="form-footer-link">
+      Need a new workspace? <a href="{{ url_for('register') }}">Create an account here</a>
+    </p>
   </main>
-
 </div>
-
-<script>
-  function togglePw(fieldId, btn) {
-    var input = document.getElementById(fieldId);
-    if (input.type === 'password') {
-      input.type = 'text';
-      btn.style.color = '#1a56db';
-    } else {
-      input.type = 'password';
-      btn.style.color = '';
-    }
-  }
-</script>
 {% endblock %}

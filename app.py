@@ -1322,9 +1322,15 @@ def _build_monthly_trends(transactions, today_str=None):
 
 
 @app.route('/')
-@login_required
 def index():
-    return redirect(url_for('dashboard'))
+    if current_user.is_authenticated:
+        return redirect(url_for('dashboard'))
+    return render_template('landing.html', page_title='FinAxis — Modern Personal & Business Finance')
+
+
+@app.route('/welcome')
+def welcome_landing():
+    return render_template('landing.html', page_title='FinAxis — Modern Personal & Business Finance')
 
 
 def _format_month_label(ym_key):
