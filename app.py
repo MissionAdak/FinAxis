@@ -727,6 +727,7 @@ def inject_global_context():
         'expense_category_options': _build_expense_category_options(current_user),
         'income_category_options': DEFAULT_INCOME_CATEGORIES,
         'today_iso': datetime.now().strftime('%Y-%m-%d'),
+        'is_production': bool(os.environ.get('FLASK_ENV') == 'production' or os.environ.get('RENDER')),
         'csrf_token': session['csrf_token']
     }
 

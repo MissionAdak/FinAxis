@@ -103,14 +103,15 @@
       <button type="submit" class="btn-primary">Unlock Workspace &rarr;</button>
     </form>
 
-    <details class="auth-demo-details">
-      <summary class="auth-demo-summary">Explore Demo Workspaces (Quick Fill)</summary>
-      <div class="auth-demo-chips">
-        <button type="button" class="auth-demo-chip" onclick="fillDemoLogin('user@personal.com', 'user123', 'user')">Personal User</button>
-        <button type="button" class="auth-demo-chip" onclick="fillDemoLogin('shop@metrostore.com', 'shop123', 'shop_owner')">Shop Owner</button>
-        <button type="button" class="auth-demo-chip" onclick="fillDemoLogin('admin@finance.com', 'admin123', 'admin')">Administrator</button>
-      </div>
-    </details>
+    {% if not is_production %}
+      <details class="auth-demo-details">
+        <summary class="auth-demo-summary">Explore Demo Workspaces (Quick Fill)</summary>
+        <div class="auth-demo-chips">
+          <button type="button" class="auth-demo-chip" onclick="fillDemoLogin('user@personal.com', 'user123', 'user')">Personal User</button>
+          <button type="button" class="auth-demo-chip" onclick="fillDemoLogin('shop@metrostore.com', 'shop123', 'shop_owner')">Shop Owner</button>
+        </div>
+      </details>
+    {% endif %}
 
     <p class="form-footer-link">
       Need a new workspace? <a href="{{ url_for('register') }}">Create an account here</a>

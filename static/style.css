@@ -9336,6 +9336,26 @@ html.theme-transitioning *::after {
   .landing-steps-grid {
     grid-template-columns: 1fr;
   }
+  .landing-nav-wrap {
+    padding: 0 10px;
+  }
+  .landing-nav {
+    flex-wrap: wrap;
+    border-radius: 20px;
+    padding: 10px 12px;
+    gap: 8px 10px;
+  }
+  .landing-nav-actions {
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: flex-end;
+    margin-left: auto;
+  }
+  .landing-nav-actions .btn-sm,
+  .landing-nav-actions .auth-utility-pill {
+    padding: 7px 11px !important;
+    font-size: 12px;
+  }
   .landing-nav-links,
   .topbar-quick-pill span,
   .profile-trigger-meta {
@@ -9350,6 +9370,16 @@ html.theme-transitioning *::after {
   .showcase-floating-pill {
     position: static;
     margin-top: 12px;
+  }
+}
+
+@media (max-width: 420px) {
+  .landing-nav-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .landing-nav-actions .theme-toggle-text {
+    display: none;
   }
 }
 

@@ -1699,6 +1699,9 @@ def test_obsidian_sapphire_redesign_and_landing():
             if pub_path != '/welcome':
                 assert 'auth-orb-badge' in body
                 assert 'auth-bg-grid' in body
+            if pub_path == '/login':
+                assert 'admin123' not in body
+                assert 'admin@finance.com' not in body
             _assert_inline_js_ok(body, pub_path)
 
         # Static ui.js asset serves cleanly
